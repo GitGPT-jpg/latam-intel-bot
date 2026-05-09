@@ -1,3 +1,5 @@
+**English** | [简体中文](README.zh.md)
+
 # 拉美资讯监测系统
 
 > **Latin America Intelligence Monitoring System** — An automated news intelligence pipeline that monitors Latin America current affairs across 5 APIs + 35 RSS feeds, generates AI-powered daily/weekly briefings via DeepSeek LLM, and delivers them through WhatsApp Business API.
@@ -164,11 +166,11 @@ curl -X POST http://127.0.0.1:8000/admin/cleanup-db           # remove news olde
 | Mediastack | Paid | Multi-language news |
 
 ### Direct RSS Feeds (35 sources)
-Argentina: Clarín, La Nación, Infobae, Página 12, Télam  
-Brazil: Folha de S.Paulo, UOL Notícias, Agência Brasil  
-Mexico: El Universal, Milenio, La Jornada, Proceso  
-Chile: La Tercera, BioBioChile, CIPER Chile, Radio UCH  
-Regional: BBC Mundo, El País América, NODAL, Telesur, DW Español
+**Argentina:** Clarín, La Nación, Infobae, Página 12, Télam  
+**Brazil:** Folha de S.Paulo, UOL Notícias, Agência Brasil  
+**Mexico:** El Universal, Milenio, La Jornada, Proceso  
+**Chile:** La Tercera, BioBioChile, CIPER Chile, Radio UCH  
+**Regional:** BBC Mundo, El País América, NODAL, Telesur, DW Español
 
 ---
 
