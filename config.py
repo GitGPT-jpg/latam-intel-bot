@@ -17,7 +17,7 @@ class Config:
     # --- WhatsApp ---
     WHATSAPP_ACCESS_TOKEN: str = os.getenv("WHATSAPP_ACCESS_TOKEN", "")
     WHATSAPP_PHONE_NUMBER_ID: str = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "")
-    WHATSAPP_VERIFY_TOKEN: str = os.getenv("WHATSAPP_VERIFY_TOKEN", "latam_intel_verify")
+    WHATSAPP_VERIFY_TOKEN: str = os.getenv("WHATSAPP_VERIFY_TOKEN", "")
     WHATSAPP_API_URL: str = (
         f"https://graph.facebook.com/v25.0/{os.getenv('WHATSAPP_PHONE_NUMBER_ID', '')}/messages"
     )
