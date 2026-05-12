@@ -1,6 +1,6 @@
 **English** | [简体中文](README.zh.md)
 
-# 拉美资讯监测系统
+# LatAm Intel Bot
 
 > **Latin America Intelligence Monitoring System** — An automated news intelligence pipeline that monitors Latin America current affairs across 5 APIs + 35 RSS feeds, generates AI-powered daily/weekly briefings via DeepSeek LLM, and delivers them through WhatsApp Business API.
 
