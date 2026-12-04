@@ -6,6 +6,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 import pytz
 from config import config
+from whatsapp_bot import effective_run
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +17,9 @@ async def _job_collect_news():
     """定时采集新闻任务"""
     logger.info("⏰ Scheduled job: collect_news started")
     try:
+        if not effective_run():
+            logger.info("Dry run: scheduled job 'collect_news' skipped (DRY_RUN)")
+            return
         from collector import collect_all_topics
         saved = await collect_all_topics()
         logger.info("⏰ collect_news done: %d new items", saved)
@@ -27,6 +31,9 @@ async def _job_daily_report():
     """定时日报生成并推送任务"""
     logger.info("⏰ Scheduled job: daily_report started")
     try:
+        if not effective_run():
+            logger.info("Dry run: scheduled job 'daily_report' skipped (DRY_RUN)")
+            return
         from report_generator import generate_daily_report
         from whatsapp_bot import send_report_to_all
         from delivery_store import pending_deliveries_for
@@ -50,6 +57,9 @@ async def _job_weekly_report():
     """定时周报生成并推送任务"""
     logger.info("⏰ Scheduled job: weekly_report started")
     try:
+        if not effective_run():
+            logger.info("Dry run: scheduled job 'weekly_report' skipped (DRY_RUN)")
+            return
         from report_generator import generate_weekly_report
         from whatsapp_bot import send_report_to_all
         from delivery_store import pending_deliveries_for
@@ -74,6 +84,9 @@ async def _job_weekly_cleanup_and_report():
     """每周一 06:00 北京时间：先发周报，再清理7天前旧数据"""
     logger.info("⏰ Scheduled job: weekly_cleanup_and_report started")
     try:
+        if not effective_run():
+            logger.info("Dry run: scheduled job 'weekly_cleanup_and_report' skipped (DRY_RUN)")
+            return
         from report_generator import generate_weekly_report
         from whatsapp_bot import send_report_to_all
         from delivery_store import pending_deliveries_for
