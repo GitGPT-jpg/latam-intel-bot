@@ -2,6 +2,7 @@
 定时任务模块 - APScheduler 管理日报、周报、采集的定时执行
 """
 import logging
+from datetime import datetime, timedelta
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 import pytz
@@ -37,8 +38,6 @@ async def _job_daily_report():
         from report_generator import generate_daily_report
         from whatsapp_bot import send_report_to_all
         from delivery_store import pending_deliveries_for
-        import pytz
-        from datetime import datetime
 
         tz = pytz.timezone(config.TIMEZONE)
         report_date = datetime.now(tz).strftime("%Y-%m-%d")
@@ -63,8 +62,6 @@ async def _job_weekly_report():
         from report_generator import generate_weekly_report
         from whatsapp_bot import send_report_to_all
         from delivery_store import pending_deliveries_for
-        import pytz
-        from datetime import datetime, timedelta
 
         tz = pytz.timezone(config.TIMEZONE)
         today = datetime.now(tz).date()
@@ -91,8 +88,6 @@ async def _job_weekly_cleanup_and_report():
         from whatsapp_bot import send_report_to_all
         from delivery_store import pending_deliveries_for
         from database import cleanup_old_news, get_news_stats
-        import pytz
-        from datetime import datetime, timedelta
 
         tz = pytz.timezone(config.TIMEZONE)
         today = datetime.now(tz).date()

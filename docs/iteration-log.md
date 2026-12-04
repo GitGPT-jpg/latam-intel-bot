@@ -269,6 +269,58 @@ dry-run 分支额外打 `logger.info(... skipped (DRY_RUN))`，保证无副作�
 风险提示：该守门控是非 Dry-run 时 LLM 问答语义不变，仅不真正发消息；前端若依赖历史会话
 可见性做体验反馈，dry-run 态历史写入被跳过，需留意。
 
+## R9 — emit DRY_RUN state transition audit log in effective_run — 2026-12-04T17:12+08:00
+
+提交：`67b602b`，已推送到 `origin/main`（ahead of `58fbced`）。
+
+问题：`effective_run()` 虽是交付链路唯一真源，但 DRY_RUN 状态的每次开/关切换没有留痕，
+运维难以回溯"谁在什么时候打开 dry-run"。
+
+改进：在 `effective_run()` 内部用 `global _last_dry_run_logged` 记录上次状态，
+仅在状态变化时打 `logger.info`，单次调用不重复输出。
+
+验证：`pytest tests/test_security.py::test_effective_run_logs_once_on_each_transition`
+24 个用例全过；测试自身不修改 `config.DRY_RUN` 状态（只读断言当前值）。
+
+扣分与边界：仅记录 dry-run 翻转，未涉及级别或定时器层；下一轮继续扫表面。
+
+## R10 — fix handle_incoming_message missing return + exhaustive whatsapp_bot tests — 2026-12-04T17:40+08:00
+
+提交：`0732a94`，已推送到 `origin/main`（ahead of `67b602b`）。
+
+问题（原 R9 未提交）：`handle_incoming_message` 的末尾 `await send_text_message(...)` 之后缺少
+`return reply`，违反"返回聊天回复字符串"契约，dry-run 匿名调用会返回 `None`，
+后续依存的 `save_conversation(phone, "assistant", None)` 会写 NULL 行。已在 R9 修复（未提交），
+本轮提交纳入正式历史。
+
+覆盖缺口：`whatsapp_bot.py` 上一轮覆盖率 33%，主要漏掉四类路径——纯函数边界、
+有效运行门控、4 种发送成功/失败变体、chat 两条分支（正常渲染 + LLM 异常）。
+
+改进：
+
+- `return reply` 补全契约，dry-run 路径不再返回隐式 None。
+- 新增 `tests/test_whatsapp_bot.py`，13 条覆盖：
+  - 5 条 `_split_message` 纯函数边界（短文本、单段、段落分隔、硬切边界、去尾空白）；
+  - 2 条 `effective_run` 门控；
+  - 4 条 `send_text_message` / `send_template_message` 真实运行（200 OK / 401 / 网络失败 / 模板）；
+  - 2 条 `handle_incoming_message` chat 路径（正常渲染 + LLM 异常错误提示）。
+- 用 `monkeypatch.setattr` 覆盖 `get_llm_client`（callable，不能用 `.return_value`），
+  DB 写入全部拦截，测试不触碰网络。
+
+验证：
+
+- `pytest tests/ -q`：**539 passed**（上一轮稳定 523，新增 13 条）；
+- `ruff check .`：All checks passed；
+- `pip check`：No broken requirements found；
+- `confidentiality-guard` 扫描暂存区：未发现泄露。
+- `--cov=whatsapp_bot`：57%（上一轮 33%）。
+
+扣分与边界：剩余未覆盖仍集中在
+`_extract_report_summary`（185-210）与 `send_report_to_all`（259-293），
+它们只在日报/关键词分支被触发，后续可考虑独立测试；
+`get_llm_client` 懒初始化分支（46-48）依赖 `llm` 模块真实客户端，较难纯测试。
+无新增 UI / 配置入口，运维侧保持 `DRY_RUN=false`。
+
 ## 停止说明 — 2026-12-04
 
 收到停止并提交当前成果的指令后，取消第四轮后台任务，不继续三小时迭代。

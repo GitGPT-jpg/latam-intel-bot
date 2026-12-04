@@ -31,6 +31,11 @@ logger = logging.getLogger(__name__)
 llm_client = None
 
 
+def use_model() -> bool:
+    """Whether the model pipeline can run. Centralized here so both report
+    generators share a single source of truth for DRY_RUN and key presence."""
+    return not (config.DRY_RUN or not config.DEEPSEEK_API_KEY)
+
 def get_llm_client():
     global llm_client
     if llm_client is None:
@@ -90,7 +95,7 @@ async def generate_daily_report(report_date: str | None = None) -> str:
     usage = {}
     if not evidence:
         reason, mode = "no_data", "no_data"
-    elif config.DRY_RUN or not config.DEEPSEEK_API_KEY:
+    elif not use_model():
         reason, mode = "no_model", "extractive"
     if reason:
         briefing = deterministic_fallback(report_date, evidence, reason)
@@ -173,7 +178,7 @@ async def generate_weekly_report() -> str:
         daily_summaries=daily_summaries,
     )
 
-    if not daily_reports or config.DRY_RUN or not config.DEEPSEEK_API_KEY:
+    if not daily_reports or not use_model():
         report_content = (
             f"# 拉美资讯周报 {week_start} ~ {week_end}\n\n"
             "当前为资料汇编模式，未调用模型、未进行周度风险研判。\n\n" + daily_summaries

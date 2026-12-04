@@ -48,7 +48,6 @@ def get_llm_client():
     return llm_client
 
 
-WHATSAPP_API_URL = f"https://graph.facebook.com/v25.0/{config.WHATSAPP_PHONE_NUMBER_ID}/messages"
 
 
 async def send_text_message(to_phone: str, text: str) -> tuple[bool, str]:
@@ -74,7 +73,7 @@ async def send_text_message(to_phone: str, text: str) -> tuple[bool, str]:
     }
     async with httpx.AsyncClient(timeout=30) as client:
         try:
-            resp = await client.post(WHATSAPP_API_URL, json=payload, headers=headers)
+            resp = await client.post(config.WHATSAPP_API_URL, json=payload, headers=headers)
             data = resp.json() if resp.content else {}
             if resp.status_code == 200:
                 msg_id = data.get("messages", [{}])[0].get("id", "")
@@ -133,7 +132,7 @@ async def send_template_message(
     }
     async with httpx.AsyncClient(timeout=30) as client:
         try:
-            resp = await client.post(WHATSAPP_API_URL, json=payload, headers=headers)
+            resp = await client.post(config.WHATSAPP_API_URL, json=payload, headers=headers)
             data = resp.json() if resp.content else {}
             if resp.status_code == 200:
                 msg_id = data.get("messages", [{}])[0].get("id", "")

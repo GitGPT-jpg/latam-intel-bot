@@ -83,7 +83,7 @@ class _FakeResponse:
 
 def _patch_httpx(monkeypatch, resp):
     async def fake_post(self, url, json=None, headers=None):
-        assert url == whatsapp_bot.WHATSAPP_API_URL
+        assert url == config.WHATSAPP_API_URL
         return resp
 
     monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
