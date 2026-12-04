@@ -1,8 +1,8 @@
 """
 配置模块 - 统一管理所有环境变量和系统配置
 """
+
 import os
-from pathlib import Path
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -11,13 +11,22 @@ load_dotenv()
 class Config:
     # --- LLM ---
     DEEPSEEK_API_KEY: str = os.getenv("DEEPSEEK_API_KEY", "")
-    DEEPSEEK_BASE_URL: str = "https://api.deepseek.com/v1"
+    DEEPSEEK_BASE_URL: str = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
     LLM_MODEL: str = os.getenv("LLM_MODEL", "deepseek-chat")
+    LLM_TIMEOUT_SECONDS: float = float(os.getenv("LLM_TIMEOUT_SECONDS", "60"))
+
+    # External side effects are opt-in. The API can be inspected without secrets.
+    SCHEDULER_ENABLED: bool = os.getenv("SCHEDULER_ENABLED", "false").lower() == "true"
+    DRY_RUN: bool = os.getenv("DRY_RUN", "true").lower() == "true"
+    ADMIN_API_TOKEN: str = os.getenv("ADMIN_API_TOKEN", "")
+    WEBHOOK_MAX_BYTES: int = 262_144
+    WEBHOOK_MAX_TASKS: int = 32
 
     # --- WhatsApp ---
     WHATSAPP_ACCESS_TOKEN: str = os.getenv("WHATSAPP_ACCESS_TOKEN", "")
     WHATSAPP_PHONE_NUMBER_ID: str = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "")
     WHATSAPP_VERIFY_TOKEN: str = os.getenv("WHATSAPP_VERIFY_TOKEN", "")
+    WHATSAPP_APP_SECRET: str = os.getenv("WHATSAPP_APP_SECRET", "")
     WHATSAPP_API_URL: str = (
         f"https://graph.facebook.com/v25.0/{os.getenv('WHATSAPP_PHONE_NUMBER_ID', '')}/messages"
     )
@@ -33,9 +42,7 @@ class Config:
 
     # --- 推送目标 ---
     TARGET_PHONE_NUMBERS: list[str] = [
-        p.strip()
-        for p in os.getenv("TARGET_PHONE_NUMBERS", "").split(",")
-        if p.strip()
+        p.strip() for p in os.getenv("TARGET_PHONE_NUMBERS", "").split(",") if p.strip()
     ]
 
     # --- 时区 & 调度 ---
@@ -51,12 +58,33 @@ class Config:
 
     # --- 拉美国家列表（用于搜索过滤）---
     LATAM_COUNTRIES: list[str] = [
-        "Mexico", "Brazil", "Argentina", "Colombia", "Chile",
-        "Peru", "Venezuela", "Ecuador", "Bolivia", "Paraguay",
-        "Uruguay", "Cuba", "Panama", "Costa Rica", "Guatemala",
-        "Honduras", "El Salvador", "Nicaragua", "Dominican Republic",
-        "Haiti", "Jamaica", "Trinidad", "Guyana", "Suriname",
-        "Belize", "Barbados", "Bahamas",
+        "Mexico",
+        "Brazil",
+        "Argentina",
+        "Colombia",
+        "Chile",
+        "Peru",
+        "Venezuela",
+        "Ecuador",
+        "Bolivia",
+        "Paraguay",
+        "Uruguay",
+        "Cuba",
+        "Panama",
+        "Costa Rica",
+        "Guatemala",
+        "Honduras",
+        "El Salvador",
+        "Nicaragua",
+        "Dominican Republic",
+        "Haiti",
+        "Jamaica",
+        "Trinidad",
+        "Guyana",
+        "Suriname",
+        "Belize",
+        "Barbados",
+        "Bahamas",
     ]
 
     # --- 搜索关键词配置 ---
@@ -64,9 +92,12 @@ class Config:
         "china_policy": {
             "name": "拉美对华政策",
             "keywords": [
-                "Latin America China policy", "Latinoamerica China politica",
-                "América Latina China relaciones", "CELAC China",
-                "Latin America Belt Road Initiative", "拉美 中国 政策",
+                "Latin America China policy",
+                "Latinoamerica China politica",
+                "América Latina China relaciones",
+                "CELAC China",
+                "Latin America Belt Road Initiative",
+                "拉美 中国 政策",
             ],
         },
         "us_relations": {
@@ -84,14 +115,18 @@ class Config:
                 "Chinese companies Latin America investment",
                 "empresas chinas América Latina inversión",
                 "China investment infrastructure Latin America",
-                "华为 拉美", "比亚迪 拉美", "中国企业 拉丁美洲",
+                "华为 拉美",
+                "比亚迪 拉美",
+                "中国企业 拉丁美洲",
             ],
         },
         "organizations": {
             "name": "拉美组织涉华言论",
             "keywords": [
-                "CELAC China statement", "ALBA China",
-                "Mercosur China trade", "OAS China",
+                "CELAC China statement",
+                "ALBA China",
+                "Mercosur China trade",
+                "OAS China",
                 "Latin America organization China position",
                 "拉美组织 中国 声明",
             ],
@@ -103,8 +138,14 @@ class Config:
                 "partido politico America Latina China relaciones",
                 "left wing party Latin America China",
                 "right wing party Latin America China policy",
-                "Gabriel Boric", "Boric Chile", "Chile presidente", "gobierno de Chile",
-                "Chile politica", "Chile government", "Boric gobierno", "Chilean president",
+                "Gabriel Boric",
+                "Boric Chile",
+                "Chile presidente",
+                "gobierno de Chile",
+                "Chile politica",
+                "Chile government",
+                "Boric gobierno",
+                "Chilean president",
             ],
         },
         "risk_warning": {

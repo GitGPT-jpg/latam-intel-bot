@@ -2,6 +2,35 @@
 
 # 拉美资讯监测系统
 
+## 当前开发快照
+
+本次已加入带证据引用的结构化日报、中文只读阅读工作台、管理接口鉴权、
+Webhook 验签、UTC 时效筛选、有界 HTTPS RSS 抓取和离线回归测试。
+这是开发检查点，不代表真实新闻质量、无人值守运行或 WhatsApp 送达已验收。
+逐轮评分和验收边界见 [迭代记录](docs/iteration-log.md)。
+
+无需密钥、不开启真实投递的本地启动方式：
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt
+PYTHON_DOTENV_DISABLED=1 DRY_RUN=true SCHEDULER_ENABLED=false .venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 8000
+```
+
+访问 `http://127.0.0.1:8000/`。阅读页面不会主动生成、采集或投递，
+演示资料必须主动进入且明确标注为非真实新闻。`DRY_RUN` 已阻止日报/周报
+模型生成和 WhatsApp 发送，但**不能阻止显式采集调用或全部聊天模型路径**；
+离线检查请保持无密钥、关闭调度。管理接口需要本地配置 Bearer token，
+POST Webhook 需要 Meta App Secret 验签和配置的发送者白名单。
+
+`delivery_store.py` 是已单独测试的持久化 inbox/投递账本模块，**尚未接入
+真实 Webhook 消费与发送链路**。持久化消费、逐收件人回执、周报独立证据
+以及生产联调仍未完成。公开阅读 API 暂无读者鉴权；报告不适合公开时，
+请保持仅本机监听。引用存在、JSON 合法都不等于事实已经核实。
+
+以下章节保留原有工作流介绍。模板审批须在自己的 Meta 账户核实；
+运维工具的联网或变更操作现在需要显式参数。勿提交 `.env`、数据库或日志。
+
 > 全自动新闻情报管道，通过 5 个 API + 35 个 RSS 源持续监测拉丁美洲时事，使用 DeepSeek 大模型生成 AI 日报/周报，并通过 WhatsApp Business API 推送给订阅者。
 
 [![Python](https://img.shields.io/badge/python-3.10+-blue.svg)](https://python.org)

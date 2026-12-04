@@ -3,45 +3,158 @@
 """
 import asyncio
 import logging
-import feedparser
+import re
 import aiohttp
 from datetime import datetime, timedelta, timezone
-from email.utils import parsedate_to_datetime
+from urllib.parse import urlencode, urlsplit
 from config import config
 from database import save_news_items
-
-logger = logging.getLogger(__name__)
+from feed_fetch import FeedFetcher, log_failure
+from news_utils import as_utc, parse_published_at
 
 FRESHNESS_HOURS = 24  # 只保留24小时内的新闻，确保每日内容新鲜
 
 
-def _is_within_24h(published_str: str) -> bool:
-    """判断发布时间是否在24小时内，无法解析则默认保留"""
-    if not published_str:
-        return True
-    now_utc = datetime.now(timezone.utc)
-    cutoff = now_utc - timedelta(hours=FRESHNESS_HOURS)
-    # RFC 2822 格式（Google News RSS）
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _is_within_24h(published_str: object, *, now: datetime | None = None) -> bool:
+    """Strict [now - 24h, now] using the shared, offset-preserving UTC parser."""
+    current = as_utc(now if now is not None else _utc_now())
+    published = parse_published_at(published_str)
+    return (
+        published is not None
+        and current - timedelta(hours=FRESHNESS_HOURS) <= published <= current
+    )
+
+
+def _new_status() -> dict:
+    return {
+        "started_at": None, "finished_at": None, "articles": 0, "saved": 0,
+        "providers": {
+            name: {"success": 0, "failed": 0, "skipped": 0, "articles": 0}
+            for name in (
+                "NewsAPI", "GDELT", "GoogleNewsRSS", "DirectRSS", "TheNewsAPI", "Mediastack",
+            )
+        },
+    }
+
+
+# Mutated in place so a main-thread import sees the most recent run.
+# success/failed count logical requests (RSS retries are one request).
+last_collection_status = _new_status()
+
+
+def _record(stats: dict | None, provider: str, field: str, count: int = 1) -> None:
+    if stats is not None:
+        stats["providers"][provider][field] += count
+
+
+def _fresh_items(items: list[dict]) -> list[dict]:
+    now = _utc_now()
+    return [
+        item for item in items
+        if item.get("title") and _is_within_24h(item.get("published_at"), now=now)
+    ]
+
+
+async def _api_items(
+    session, url, params, provider, topic, stats, *, records="data",
+) -> list[dict]:
+    """One request per topic, no paid-quota retries or credential redirects."""
+    status = None
     try:
-        dt = parsedate_to_datetime(published_str)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt >= cutoff
-    except Exception:
-        pass
-    # ISO 8601 格式（NewsAPI: "2026-04-30T12:00:00Z"）
-    try:
-        dt = datetime.strptime(published_str[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
-        return dt >= cutoff
-    except Exception:
-        pass
-    # GDELT 格式（"20260430T120000Z"）
-    try:
-        dt = datetime.strptime(published_str[:15], "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
-        return dt >= cutoff
-    except Exception:
-        pass
-    return True  # 无法解析则保留
+        if urlsplit(url).scheme != "https":
+            raise ValueError("HTTPS required")
+        async with session.get(
+            url, params=params,
+            timeout=aiohttp.ClientTimeout(total=20 if provider == "GDELT" else 15),
+            allow_redirects=False,
+        ) as response:
+            status = response.status
+            if status != 200:
+                log_failure(provider, topic, status, "HTTPError")
+                _record(stats, provider, "failed")
+                return []
+            data = await response.json()
+            if not isinstance(data, dict) or data.get("error") or data.get("status") == "error":
+                raise ValueError("Invalid API response")
+            articles = data.get(records, [])
+            if not isinstance(articles, list):
+                raise ValueError("Invalid articles")
+            items = []
+            for article in articles:
+                if not isinstance(article, dict):
+                    continue
+                source = article.get("source") or provider
+                if isinstance(source, dict):
+                    source = source.get("name", provider)
+                items.append({
+                    "topic": topic,
+                    "title": article.get("title", ""),
+                    "description": (
+                        article.get("description") or article.get("snippet")
+                        or article.get("seendescription", "")
+                    ),
+                    "url": article.get("url", ""),
+                    "source": article.get("domain") or source,
+                    "published_at": (
+                        article.get("publishedAt") or article.get("published_at")
+                        or article.get("seendate", "")
+                    ),
+                    "language": article.get("language") or "",
+                    "country": (
+                        article.get("country") or article.get("locale")
+                        or article.get("sourcecountry") or ""
+                    ),
+                })
+        items = _fresh_items(items)
+        _record(stats, provider, "success")
+        _record(stats, provider, "articles", len(items))
+        return items
+    except Exception as exc:
+        log_failure(provider, topic, status, type(exc).__name__)
+        _record(stats, provider, "failed")
+        return []
+
+
+def _rss_metadata(entry: dict, feed: dict) -> dict:
+    """Prefer explicit entry/channel metadata; ccTLD only hints source country.
+
+    Never infer article language from a country, or country from en-US language.
+    Unknowns stay empty instead of pretending every source is English.
+    """
+    source = entry.get("source") or {}
+    if not isinstance(source, dict):
+        source = {}
+    language = entry.get("language") or source.get("language") or feed.get("language") or ""
+    if isinstance(language, str):
+        language = language.strip().lower().replace("_", "-")
+        language = (
+            language.split("-")[0]
+            if re.fullmatch(r"[a-z]{2,3}(?:-[a-z0-9]+)*", language) else ""
+        )
+    else:
+        language = ""
+    country = entry.get("country") or source.get("country") or feed.get("country") or ""
+    if isinstance(country, str) and re.fullmatch(r"[a-zA-Z]{2}", country.strip()):
+        country = country.strip().upper()
+    else:
+        country = ""
+    if not country:
+        # Publisher metadata link only; an entry's linked foreign story isn't proof.
+        for link in (source.get("href"), feed.get("link")):
+            try:
+                tld = (urlsplit(link or "").hostname or "").rsplit(".", 1)[-1].lower()
+            except ValueError:
+                continue
+            if tld in {"mx", "br", "ar", "co", "cl", "pe", "ve", "ec", "bo", "py", "uy",
+                       "cu", "pa", "cr", "gt", "hn", "ni", "sv", "do", "ht", "jm", "gy",
+                       "sr", "bz", "bb", "bs", "tt"}:
+                country = tld.upper()
+                break
+    return {"language": language, "country": country}
 
 
 class NewsAPICollector:
@@ -49,16 +162,16 @@ class NewsAPICollector:
 
     BASE_URL = "https://newsapi.org/v2/everything"
 
-    def __init__(self):
-        self.api_key = config.NEWS_API_KEY
+    def __init__(self, stats: dict | None = None):
+        self.api_key = (config.NEWS_API_KEY or "").strip()
+        self.stats = stats
 
     async def fetch_topic(self, session: aiohttp.ClientSession, topic: str, keywords: list[str]) -> list[dict]:
         if not self.api_key:
-            logger.warning("NEWS_API_KEY not set, skipping NewsAPI collection")
+            _record(self.stats, "NewsAPI", "skipped")
             return []
 
-        items = []
-        from_date = (datetime.utcnow() - timedelta(hours=FRESHNESS_HOURS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        from_date = (_utc_now() - timedelta(hours=FRESHNESS_HOURS)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
         # 将前3个关键词合并成一个 OR 查询，减少 API 请求数
         query = " OR ".join(f'"{kw}"' for kw in keywords[:3])
@@ -69,30 +182,9 @@ class NewsAPICollector:
             "pageSize": 30,
             "apiKey": self.api_key,
         }
-        try:
-            async with session.get(self.BASE_URL, params=params, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    for article in data.get("articles", []):
-                        lang = article.get("language", "")
-                        items.append({
-                            "topic": topic,
-                            "title": article.get("title", ""),
-                            "description": article.get("description", ""),
-                            "url": article.get("url", ""),
-                            "source": article.get("source", {}).get("name", "NewsAPI"),
-                            "published_at": article.get("publishedAt", ""),
-                            "language": lang or "en",
-                        })
-                elif resp.status == 429:
-                    logger.warning("NewsAPI rate limit hit for topic: %s", topic)
-                else:
-                    body = await resp.text()
-                    logger.warning("NewsAPI %s for topic '%s': %s", resp.status, topic, body[:200])
-        except Exception as e:
-            logger.error("NewsAPI error for topic '%s': %s", topic, e)
-
-        return items
+        return await _api_items(
+            session, self.BASE_URL, params, "NewsAPI", topic, self.stats, records="articles",
+        )
 
 
 class GDELTCollector:
@@ -100,8 +192,10 @@ class GDELTCollector:
 
     BASE_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 
+    def __init__(self, stats: dict | None = None):
+        self.stats = stats
+
     async def fetch_topic(self, session: aiohttp.ClientSession, topic: str, keywords: list[str]) -> list[dict]:
-        items = []
         # 用前2个关键词组合，去掉复杂的 sourcelang 过滤（会触发 GDELT HTML 错误页）
         query = " OR ".join(f'"{kw}"' for kw in keywords[:2])
         params = {
@@ -112,49 +206,39 @@ class GDELTCollector:
             "sort": "DateDesc",
             "timespan": "1d",
         }
-        try:
-            async with session.get(self.BASE_URL, params=params, timeout=aiohttp.ClientTimeout(total=20)) as resp:
-                if resp.status == 200:
-                    content_type = resp.headers.get("content-type", "")
-                    if "json" not in content_type:
-                        logger.warning("GDELT returned non-JSON for topic '%s': %s", topic, content_type)
-                        return []
-                    data = await resp.json()
-                    for article in data.get("articles", []):
-                        items.append({
-                            "topic": topic,
-                            "title": article.get("title", ""),
-                            "description": article.get("seendescription", ""),
-                            "url": article.get("url", ""),
-                            "source": article.get("domain", "GDELT"),
-                            "published_at": article.get("seendate", ""),
-                            "language": article.get("language", "en"),
-                        })
-                else:
-                    logger.warning("GDELT returned HTTP %s for topic '%s'", resp.status, topic)
-        except Exception as e:
-            logger.error("GDELT error for topic '%s': %s", topic, e)
-
-        return items
-
-        return items
+        return await _api_items(
+            session, self.BASE_URL, params, "GDELT", topic, self.stats, records="articles",
+        )
 
 
 class GoogleNewsRSSCollector:
     """Google News RSS 采集器（免费，无需 key）"""
 
-    RSS_BASE = "https://news.google.com/rss/search?q={query}&hl=en-US&gl=US&ceid=US:en"
+    RSS_BASE = "https://news.google.com/rss/search"
+
+    def __init__(self, fetcher: FeedFetcher | None = None, stats: dict | None = None):
+        self.fetcher = fetcher
+        self.stats = stats
 
     async def fetch_topic(self, topic: str, keywords: list[str]) -> list[dict]:
+        if self.fetcher is None:
+            async with aiohttp.ClientSession() as session:
+                collector = GoogleNewsRSSCollector(FeedFetcher(session), self.stats)
+                return await collector.fetch_topic(topic, keywords)
         items = []
-        for keyword in keywords[:2]:
-            url = self.RSS_BASE.format(query=keyword.replace(" ", "+"))
+
+        async def fetch_keyword(keyword):
+            url = self.RSS_BASE + "?" + urlencode({
+                "q": keyword, "hl": "en-US", "gl": "US", "ceid": "US:en",
+            })
             try:
-                # feedparser 是同步的，用线程池执行
-                loop = asyncio.get_event_loop()
-                feed = await loop.run_in_executor(None, feedparser.parse, url)
-                for entry in feed.entries[:15]:
-                    raw_url = entry.get("link", "")
+                feed = await self.fetcher.fetch(url, provider="GoogleNewsRSS", topic=topic)
+                if feed is None:
+                    _record(self.stats, "GoogleNewsRSS", "failed")
+                    return []
+                found = []
+                for entry in feed.get("entries", [])[:15]:
+                    raw_url = entry.get("link") or ""
                     # Google News RSS 返回 /rss/articles/ 路径，浏览器无法直接打开
                     # 改为 /articles/ 路径，点击后正常跳转到原文
                     article_url = raw_url.replace(
@@ -166,15 +250,22 @@ class GoogleNewsRSSCollector:
                         "title": entry.get("title", ""),
                         "description": entry.get("summary", ""),
                         "url": article_url,
-                        "source": entry.get("source", {}).get("title", "Google News"),
-                        "published_at": entry.get("published", ""),
-                        "language": "en",
+                        "source": (entry.get("source") or {}).get("title", "Google News"),
+                        "published_at": entry.get("published") or entry.get("updated", ""),
+                        **_rss_metadata(entry, feed.get("feed", {})),
                     }
-                    if _is_within_24h(item["published_at"]):
-                        items.append(item)
-            except Exception as e:
-                logger.error("Google News RSS error for '%s': %s", keyword, e)
+                    found.append(item)
+                found = _fresh_items(found)
+                _record(self.stats, "GoogleNewsRSS", "success")
+                _record(self.stats, "GoogleNewsRSS", "articles", len(found))
+                return found
+            except Exception as exc:
+                log_failure("GoogleNewsRSS", topic, None, type(exc).__name__)
+                _record(self.stats, "GoogleNewsRSS", "failed")
+                return []
 
+        for found in await asyncio.gather(*(fetch_keyword(keyword) for keyword in keywords[:2])):
+            items.extend(found)
         return items
 
 
@@ -186,41 +277,41 @@ class DirectRSSCollector:
         # ── 英语国际主流媒体（拉美专版）────────────────────────────────
         ("https://feeds.reuters.com/reuters/latamNews", "Reuters LatAm", True),
         ("https://apnews.com/hub/latin-america?format=rss", "AP Latin America", True),
-        ("https://www.economist.com/the-americas/rss.xml", "The Economist Americas", True),
-        ("https://feeds.bbci.co.uk/mundo/rss.xml", "BBC Mundo", True),
+        ("https://www.economist.com/the-americas/rss.xml", "The Economist Americas", False),
+        ("https://feeds.bbci.co.uk/mundo/rss.xml", "BBC Mundo", False),
 
         # ── 拉美本土主流媒体 ─────────────────────────────────────────
         ("https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/america/portada", "El País América", True),
-        ("https://www.lanacion.com.ar/arc/outboundfeeds/rss/", "La Nación Argentina", True),
+        ("https://www.lanacion.com.ar/arc/outboundfeeds/rss/", "La Nación Argentina", False),
         ("https://en.mercopress.com/rss", "Mercopress", True),
         ("https://www.nodal.am/feed/", "NODAL", True),
-        ("https://www.elnacional.com/feed/", "El Nacional Venezuela", True),
-        ("https://www.infobae.com/feeds/rss/", "Infobae", True),
-        ("https://www.clarin.com/rss/elmundo/", "Clarín Argentina", True),
-        ("https://www.eluniversal.com.mx/rss.xml", "El Universal México", True),
-        ("https://oglobo.globo.com/rss.xml", "O Globo Brasil", True),
-        ("https://www.semana.com/rss-feed/", "Semana Colombia", True),
-        ("https://elcomercio.pe/arc/outboundfeeds/rss/", "El Comercio Perú", True),
-        ("https://www.latercera.com/rss/", "La Tercera Chile", True),
-        ("https://feeds.feedburner.com/biobiochile", "BioBioChile", True),
-        ("https://radio.uchile.cl/feed/", "Radio Universidad de Chile", True),
-        ("https://ciperchile.cl/feed/", "CIPER Chile", True),
-        ("https://www.elciudadano.com/feed/", "El Ciudadano Chile", True),
-        ("https://www.eltiempo.com/rss/mundo.xml", "El Tiempo Colombia", True),
+        ("https://www.elnacional.com/feed/", "El Nacional Venezuela", False),
+        ("https://www.infobae.com/feeds/rss/", "Infobae", False),
+        ("https://www.clarin.com/rss/elmundo/", "Clarín Argentina", False),
+        ("https://www.eluniversal.com.mx/rss.xml", "El Universal México", False),
+        ("https://oglobo.globo.com/rss.xml", "O Globo Brasil", False),
+        ("https://www.semana.com/rss-feed/", "Semana Colombia", False),
+        ("https://elcomercio.pe/arc/outboundfeeds/rss/", "El Comercio Perú", False),
+        ("https://www.latercera.com/rss/", "La Tercera Chile", False),
+        ("https://feeds.feedburner.com/biobiochile", "BioBioChile", False),
+        ("https://radio.uchile.cl/feed/", "Radio Universidad de Chile", False),
+        ("https://ciperchile.cl/feed/", "CIPER Chile", False),
+        ("https://www.elciudadano.com/feed/", "El Ciudadano Chile", False),
+        ("https://www.eltiempo.com/rss/mundo.xml", "El Tiempo Colombia", False),
 
         # ── 拉美安全/调查媒体 ─────────────────────────────────────────
         ("https://insightcrime.org/feed/", "InSight Crime", True),
         ("https://www.americasquarterly.org/feed/", "Americas Quarterly", True),
 
         # ── 智库/政策机构 ─────────────────────────────────────────────
-        ("https://www.as-coa.org/rss.xml", "AS/COA Americas", True),
+        ("https://www.as-coa.org/rss.xml", "AS/COA Americas", False),
         ("https://www.wilsoncenter.org/rss.xml", "Wilson Center", False),
         ("https://nacla.org/rss.xml", "NACLA", True),
 
         # ── 中国对拉美视角 ────────────────────────────────────────────
-        ("http://www.xinhuanet.com/english/rss/worldrss.xml", "Xinhua World", False),
+        ("https://www.xinhuanet.com/english/rss/worldrss.xml", "Xinhua World", False),
         ("https://www.chinadaily.com.cn/rss/cndy_rss.xml", "China Daily", False),
-        ("http://spanish.xinhuanet.com/rss/america.xml", "Xinhua Español", True),
+        ("https://spanish.xinhuanet.com/rss/america.xml", "Xinhua Español", True),
 
         # ── 全球综合（地域关键词过滤）────────────────────────────────
         ("https://rss.nytimes.com/services/xml/rss/nyt/World.xml", "NYT World", False),
@@ -234,11 +325,12 @@ class DirectRSSCollector:
 
     # 拉美地理上下文词（非专属 feed 需至少匹配一个），含英语/西语常见形式
     LATAM_CONTEXT: list[str] = [
-        "latin america", "latinoamerica", "latin-america", "latam",
-        "south america", "sudamerica", "central america", "centroamerica",
+        "latin america", "latinoamerica", "latinoamérica", "américa latina",
+        "america latina", "latin-america", "latam",
+        "south america", "sudamerica", "sudamérica", "central america", "centroamerica",
         "caribbean", "caribe",
         # 国家/形容词（英语+西语两种形式）
-        "mexico", "mexicano", "mexicana", "mexican",
+        "mexico", "méxico", "mexicano", "mexicana", "mexican",
         "brasil", "brazil", "brasileño", "brasileira", "brazilian",
         "argentin",  # argentina/argentino/argentina 共同前缀
         "colombia", "colombiano", "colombian",
@@ -256,6 +348,8 @@ class DirectRSSCollector:
         "hondur",  # honduras/hondureño
         "nicarag",  # nicaragua/nicaragüense
         "salvador",  # el salvador
+        "dominican", "dominicana", "haiti", "haití", "jamaica", "guyana",
+        "suriname", "surinam", "belize", "belice", "barbados", "bahamas", "trinidad",
         # 地区组织
         "mercosur", "celac", "alba ", "caricom",
     ]
@@ -317,20 +411,39 @@ class DirectRSSCollector:
         ],
     }
 
+    TOPIC_PRIORITY = (
+        "risk_warning", "chinese_enterprises", "organizations",
+        "political_parties", "us_relations", "china_policy",
+    )
+
+    def __init__(self, fetcher: FeedFetcher | None = None, stats: dict | None = None):
+        self.fetcher = fetcher
+        self.stats = stats
+
     async def fetch_all_topics(self) -> list[dict]:
         """一次性拉取所有 RSS 源，按关键词 + 拉美地域过滤，映射到各主题"""
-        all_items: list[dict] = []
-        loop = asyncio.get_event_loop()
+        if self.fetcher is None:
+            async with aiohttp.ClientSession() as session:
+                collector = DirectRSSCollector(FeedFetcher(session), self.stats)
+                collector.FEEDS = self.FEEDS
+                return await collector.fetch_all_topics()
 
-        for feed_url, feed_name, latam_only in self.FEEDS:
+        async def fetch_one(feed_url, feed_name, latam_only):
             try:
-                feed = await loop.run_in_executor(None, feedparser.parse, feed_url)
-                for entry in feed.entries[:30]:
-                    pub = entry.get("published", entry.get("updated", ""))
-                    if not _is_within_24h(pub):
+                feed = await self.fetcher.fetch(feed_url, provider="DirectRSS")
+                if feed is None:
+                    _record(self.stats, "DirectRSS", "failed")
+                    return []
+                items = []
+                now = _utc_now()
+                for entry in feed.get("entries", [])[:30]:
+                    pub = entry.get("published") or entry.get("updated", "")
+                    if not _is_within_24h(pub, now=now):
                         continue
-                    title = entry.get("title", "")
-                    summary = entry.get("summary", "")
+                    title = entry.get("title") or ""
+                    if not title:
+                        continue
+                    summary = entry.get("summary") or ""
                     combined = (title + " " + summary).lower()
 
                     # 非拉美专属 feed：要求内容包含拉美地理词
@@ -339,9 +452,8 @@ class DirectRSSCollector:
 
                     # 按优先顺序匹配主题（latam_general 兜底）
                     matched_topic = None
-                    for topic_key, kws in self.TOPIC_KEYWORDS.items():
-                        if topic_key == "latam_general":
-                            continue  # 最后再判断兜底
+                    for topic_key in self.TOPIC_PRIORITY:
+                        kws = self.TOPIC_KEYWORDS[topic_key]
                         if any(kw in combined for kw in kws):
                             matched_topic = topic_key
                             break
@@ -351,19 +463,25 @@ class DirectRSSCollector:
                     if matched_topic is None:
                         matched_topic = "latam_general"
 
-                    all_items.append({
+                    items.append({
                         "topic": matched_topic,
                         "title": title,
                         "description": summary[:500],
                         "url": entry.get("link", ""),
                         "source": feed_name,
                         "published_at": pub,
-                        "language": "en",
+                        **_rss_metadata(entry, feed.get("feed", {})),
                     })
-            except Exception as e:
-                logger.error("DirectRSS error for '%s': %s", feed_url, e)
+                _record(self.stats, "DirectRSS", "success")
+                _record(self.stats, "DirectRSS", "articles", len(items))
+                return items
+            except Exception as exc:
+                log_failure("DirectRSS", "all", None, type(exc).__name__)
+                _record(self.stats, "DirectRSS", "failed")
+                return []
 
-        logger.info("DirectRSS collected %d fresh items from %d feeds", len(all_items), len(self.FEEDS))
+        results = await asyncio.gather(*(fetch_one(*feed) for feed in self.FEEDS))
+        all_items = [item for result in results for item in result]
         return all_items
 
 
@@ -386,15 +504,16 @@ class TheNewsAPICollector:
     }
     LATAM_LOCALES = "mx,br,ar,co,cl,pe,ve,cu,pa,ec,bo,uy,py,cr"
 
-    def __init__(self):
-        self.api_token = config.THE_NEWS_API_KEY
+    def __init__(self, stats: dict | None = None):
+        self.api_token = (config.THE_NEWS_API_KEY or "").strip()
+        self.stats = stats
 
     async def fetch_topic(self, session: aiohttp.ClientSession, topic: str, keywords: list[str]) -> list[dict]:
         if not self.api_token:
+            _record(self.stats, "TheNewsAPI", "skipped")
             return []
 
-        items = []
-        published_after = (datetime.now(timezone.utc) - timedelta(hours=FRESHNESS_HOURS)).strftime("%Y-%m-%dT%H:%M:%S")
+        published_after = (_utc_now() - timedelta(hours=FRESHNESS_HOURS)).strftime("%Y-%m-%dT%H:%M:%S")
         query = self.TOPIC_QUERIES.get(topic)
         if not query:
             # Fallback: take first 2 words of each keyword phrase, no quoting
@@ -412,32 +531,7 @@ class TheNewsAPICollector:
             "sort": "published_at",
             "limit": 25,
         }
-        try:
-            async with session.get(self.BASE_URL, params=params, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    for article in data.get("data", []):
-                        items.append({
-                            "topic": topic,
-                            "title": article.get("title", ""),
-                            "description": article.get("description", "") or article.get("snippet", ""),
-                            "url": article.get("url", ""),
-                            "source": article.get("source", "TheNewsAPI"),
-                            "published_at": article.get("published_at", ""),
-                            "language": article.get("language", "en"),
-                        })
-                elif resp.status == 422:
-                    body = await resp.text()
-                    logger.warning("TheNewsAPI 422 for topic '%s': %s", topic, body[:200])
-                elif resp.status == 429:
-                    logger.warning("TheNewsAPI rate limit hit for topic: %s", topic)
-                else:
-                    body = await resp.text()
-                    logger.warning("TheNewsAPI %s for topic '%s': %s", resp.status, topic, body[:200])
-        except Exception as e:
-            logger.error("TheNewsAPI error for topic '%s': %s", topic, e)
-
-        return items
+        return await _api_items(session, self.BASE_URL, params, "TheNewsAPI", topic, self.stats)
 
 
 class MediastackCollector:
@@ -445,21 +539,23 @@ class MediastackCollector:
     注册地址：https://mediastack.com/signup/standard
     推荐套餐：Standard $25/mo（1万次请求/月）"""
 
-    BASE_URL = "http://api.mediastack.com/v1/news"
+    BASE_URL = "https://api.mediastack.com/v1/news"
     LATAM_COUNTRIES = "mx,br,ar,co,cl,pe,ve,cu,pa,ec,bo,uy,py"
 
-    def __init__(self):
-        self.api_key = config.MEDIASTACK_API_KEY
+    def __init__(self, stats: dict | None = None):
+        self.api_key = (config.MEDIASTACK_API_KEY or "").strip()
+        self.stats = stats
 
     async def fetch_topic(self, session: aiohttp.ClientSession, topic: str, keywords: list[str]) -> list[dict]:
         if not self.api_key:
+            _record(self.stats, "Mediastack", "skipped")
             return []
 
-        items = []
         # Mediastack 用 keywords 参数，逗号分隔
         kw_str = ",".join(keywords[:3])
-        today = datetime.utcnow().strftime("%Y-%m-%d")
-        yesterday = (datetime.utcnow() - timedelta(hours=FRESHNESS_HOURS)).strftime("%Y-%m-%d")
+        now = _utc_now()
+        today = now.strftime("%Y-%m-%d")
+        yesterday = (now - timedelta(hours=FRESHNESS_HOURS)).strftime("%Y-%m-%d")
         params = {
             "access_key": self.api_key,
             "keywords": kw_str,
@@ -469,78 +565,57 @@ class MediastackCollector:
             "sort": "published_desc",
             "limit": 25,
         }
-        try:
-            async with session.get(self.BASE_URL, params=params, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    for article in data.get("data", []):
-                        items.append({
-                            "topic": topic,
-                            "title": article.get("title", ""),
-                            "description": article.get("description", ""),
-                            "url": article.get("url", ""),
-                            "source": article.get("source", "Mediastack"),
-                            "published_at": article.get("published_at", ""),
-                            "language": article.get("language", "en"),
-                        })
-                elif resp.status == 429:
-                    logger.warning("Mediastack rate limit hit for topic: %s", topic)
-                else:
-                    body = await resp.text()
-                    logger.warning("Mediastack %s for topic '%s': %s", resp.status, topic, body[:200])
-        except Exception as e:
-            logger.error("Mediastack error for topic '%s': %s", topic, e)
-
-        return items
-
-
+        return await _api_items(session, self.BASE_URL, params, "Mediastack", topic, self.stats)
 
 
 async def collect_all_topics() -> int:
     """采集所有主题的新闻，返回保存的新闻数量"""
-    all_items = []
-    newsapi = NewsAPICollector()
-    gdelt = GDELTCollector()
-    rss = GoogleNewsRSSCollector()
-    direct_rss = DirectRSSCollector()
-    thenewsapi = TheNewsAPICollector()
-    mediastack = MediastackCollector()
+    last_collection_status.clear()
+    last_collection_status.update(_new_status())
+    stats = last_collection_status
+    stats["started_at"] = _utc_now().isoformat()
+    try:
+        # Default certificate and hostname verification.
+        connector = aiohttp.TCPConnector(limit=10)
+        async with aiohttp.ClientSession(
+            connector=connector, timeout=aiohttp.ClientTimeout(total=20),
+        ) as session:
+            fetcher = FeedFetcher(session)
+            rss = GoogleNewsRSSCollector(fetcher, stats)
+            direct_rss = DirectRSSCollector(fetcher, stats)
+            providers = (
+                ("NewsAPI", NewsAPICollector(stats)),
+                ("GDELT", GDELTCollector(stats)),
+                ("TheNewsAPI", TheNewsAPICollector(stats)),
+                ("Mediastack", MediastackCollector(stats)),
+            )
+            tasks = []
+            labels = []
+            for topic_key, topic_cfg in config.SEARCH_TOPICS.items():
+                keywords = topic_cfg["keywords"]
+                for provider, collector in providers:
+                    tasks.append(collector.fetch_topic(session, topic_key, keywords))
+                    labels.append((provider, topic_key))
+                tasks.append(rss.fetch_topic(topic_key, keywords))
+                labels.append(("GoogleNewsRSS", topic_key))
+            tasks.append(direct_rss.fetch_all_topics())
+            labels.append(("DirectRSS", "all"))
+            results = await asyncio.gather(*tasks, return_exceptions=True)
 
-    connector = aiohttp.TCPConnector(limit=10, ssl=False)
-    async with aiohttp.ClientSession(connector=connector) as session:
-        tasks = []
-        for topic_key, topic_cfg in config.SEARCH_TOPICS.items():
-            keywords = topic_cfg["keywords"]
-            tasks.append(newsapi.fetch_topic(session, topic_key, keywords))
-            tasks.append(gdelt.fetch_topic(session, topic_key, keywords))
-            tasks.append(rss.fetch_topic(topic_key, keywords))
-            tasks.append(thenewsapi.fetch_topic(session, topic_key, keywords))
-            tasks.append(mediastack.fetch_topic(session, topic_key, keywords))
-
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-
-    # 直连 RSS 单独收集（不依赖 aiohttp session）
-    direct_items = await direct_rss.fetch_all_topics()
-
-    for result in results:
-        if isinstance(result, Exception):
-            logger.error("Collection task failed: %s", result)
-        elif isinstance(result, list):
-            all_items.extend(result)
-
-    all_items.extend(direct_items)
-
-    # 过滤空标题，并过滤24小时以外的旧新闻
-    all_items = [item for item in all_items if item.get("title")]
-    fresh_count = len(all_items)
-    all_items = [item for item in all_items if _is_within_24h(item.get("published_at", ""))]
-    stale_filtered = fresh_count - len(all_items)
-    if stale_filtered > 0:
-        logger.info("Filtered out %d articles older than 24h", stale_filtered)
-
-    saved = await save_news_items(all_items)
-    logger.info("Collected %d items, saved %d new items", len(all_items), saved)
-    return saved
+        all_items = []
+        for (provider, topic), result in zip(labels, results):
+            if isinstance(result, BaseException):
+                log_failure(provider, topic, None, type(result).__name__)
+                _record(stats, provider, "failed")
+            elif isinstance(result, list):
+                all_items.extend(result)
+        all_items = _fresh_items(all_items)
+        stats["articles"] = len(all_items)
+        saved = await save_news_items(all_items)
+        stats["saved"] = saved
+        return saved
+    finally:
+        stats["finished_at"] = _utc_now().isoformat()
 
 
 if __name__ == "__main__":

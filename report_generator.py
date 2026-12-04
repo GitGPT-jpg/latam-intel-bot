@@ -1,32 +1,41 @@
 """
 报告生成模块 - 调用 DeepSeek API 生成日报和周报
 """
+
 import asyncio
 import logging
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 import pytz
-from openai import AsyncOpenAI
+from llm import create_llm_client
+from briefing import (
+    build_evidence,
+    build_prompt,
+    coverage_metrics,
+    deterministic_fallback,
+    render_markdown,
+    validate_briefing,
+)
+from report_store import save_report_bundle
 from config import config
 from database import (
     get_recent_news,
-    save_daily_report,
     get_recent_daily_reports,
     save_weekly_report,
 )
-from prompts import (
-    DAILY_REPORT_SYSTEM,
-    DAILY_REPORT_USER_TEMPLATE,
-    WEEKLY_REPORT_SYSTEM,
-    WEEKLY_REPORT_USER_TEMPLATE,
-)
+from prompts import WEEKLY_REPORT_SYSTEM, WEEKLY_REPORT_USER_TEMPLATE
 
 logger = logging.getLogger(__name__)
 
 # DeepSeek 使用 OpenAI 兼容 SDK
-llm_client = AsyncOpenAI(
-    api_key=config.DEEPSEEK_API_KEY,
-    base_url=config.DEEPSEEK_BASE_URL,
-)
+llm_client = None
+
+
+def get_llm_client():
+    global llm_client
+    if llm_client is None:
+        llm_client = create_llm_client()
+    return llm_client
 
 
 def _format_news_for_prompt(news_items: list[dict]) -> str:
@@ -58,50 +67,84 @@ def _format_news_for_prompt(news_items: list[dict]) -> str:
 
 
 async def generate_daily_report(report_date: str | None = None) -> str:
-    """生成日报，返回报告内容字符串"""
-    tz = pytz.timezone(config.TIMEZONE)
-    if report_date is None:
-        report_date = datetime.now(tz).strftime("%Y-%m-%d")
+    """Generate an evidence-bound briefing, or an explicitly unassessed digest.
 
-    logger.info("Generating daily report for %s", report_date)
-
-    # 获取最近24小时新闻
-    news_items = await get_recent_news(hours=24, limit=300)
-
-    if not news_items:
-        logger.warning("No news items found, generating report with note")
-        news_content = "暂无最新新闻素材，请检查数据采集服务是否正常运行。"
-    else:
-        news_content = _format_news_for_prompt(news_items)
-
-    user_prompt = DAILY_REPORT_USER_TEMPLATE.format(
-        report_date=report_date,
-        news_content=news_content,
+    DRY_RUN disables model consumption as well as delivery. Stored snapshots
+    contain the exact sources used; JSON validation is not factual verification.
+    """
+    tz = ZoneInfo(config.TIMEZONE)
+    now = datetime.now(tz)
+    target = date.fromisoformat(report_date) if report_date else now.date()
+    if target > now.date():
+        raise ValueError("Cannot generate a future briefing.")
+    report_date = target.isoformat()
+    as_of = (
+        now
+        if target == now.date()
+        else datetime.combine(target + timedelta(days=1), time.min, tzinfo=tz)
     )
-
-    try:
-        response = await llm_client.chat.completions.create(
-            model=config.LLM_MODEL,
-            messages=[
-                {"role": "system", "content": DAILY_REPORT_SYSTEM},
-                {"role": "user", "content": user_prompt},
-            ],
-            max_tokens=4000,
-            temperature=0.3,
-        )
-        report_content = response.choices[0].message.content or ""
-    except Exception as e:
-        logger.error("LLM call failed for daily report: %s", e)
-        raise
-
-    # 提取摘要（前200字）和风险等级
-    summary = report_content[:200].replace("\n", " ")
-    risk_level = _extract_risk_level(report_content)
-
-    await save_daily_report(report_date, report_content, summary, risk_level)
-    logger.info("Daily report saved for %s (risk: %s)", report_date, risk_level)
-
-    return report_content
+    news_items = await get_recent_news(hours=24, limit=500, as_of=as_of)
+    evidence = build_evidence(news_items)
+    mode = "model"
+    reason = None
+    usage = {}
+    if not evidence:
+        reason, mode = "no_data", "no_data"
+    elif config.DRY_RUN or not config.DEEPSEEK_API_KEY:
+        reason, mode = "no_model", "extractive"
+    if reason:
+        briefing = deterministic_fallback(report_date, evidence, reason)
+    else:
+        try:
+            response = await get_llm_client().chat.completions.create(
+                model=config.LLM_MODEL,
+                messages=build_prompt(report_date, evidence),
+                response_format={"type": "json_object"},
+                max_tokens=6000,
+                temperature=0.2,
+            )
+            choice = response.choices[0]
+            if choice.finish_reason != "stop":
+                raise ValueError("Incomplete model output.")
+            briefing = validate_briefing(choice.message.content or "", report_date, evidence)
+            if not briefing.stories:
+                raise ValueError("Model did not select any evidence-backed stories.")
+            if response.usage:
+                usage = {
+                    "prompt_tokens": response.usage.prompt_tokens,
+                    "completion_tokens": response.usage.completion_tokens,
+                    "total_tokens": response.usage.total_tokens,
+                }
+        except Exception as exc:
+            logger.warning(
+                "Briefing model step failed (%s); using unassessed digest", type(exc).__name__
+            )
+            reason, mode = "validation_failed", "extractive"
+            briefing = deterministic_fallback(report_date, evidence, reason)
+    content = render_markdown(briefing, evidence)
+    quality = {
+        **coverage_metrics(evidence, briefing),
+        "mode": mode,
+        "fallback_reason": reason,
+        "material_scope": "titles_and_provider_summaries",
+        "human_verified": False,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "window_start": (as_of.astimezone(timezone.utc) - timedelta(hours=24)).isoformat(),
+        "window_end": as_of.astimezone(timezone.utc).isoformat(),
+        "model": config.LLM_MODEL if mode == "model" else None,
+        "usage": usage,
+    }
+    await save_report_bundle(
+        report_date,
+        content,
+        briefing.executive_summary,
+        briefing.overall_risk,
+        briefing.model_dump(mode="json"),
+        evidence,
+        quality,
+    )
+    logger.info("Daily briefing stored; mode=%s evidence=%d", mode, len(evidence))
+    return content
 
 
 async def generate_weekly_report() -> str:
@@ -113,7 +156,7 @@ async def generate_weekly_report() -> str:
 
     logger.info("Generating weekly report %s ~ %s", week_start, week_end)
 
-    daily_reports = await get_recent_daily_reports(days=7)
+    daily_reports = await get_recent_daily_reports(days=7, end_date=week_end)
 
     if not daily_reports:
         logger.warning("No daily reports found for weekly summary")
@@ -121,7 +164,7 @@ async def generate_weekly_report() -> str:
     else:
         parts = []
         for r in daily_reports:
-            parts.append(f"【{r['report_date']}】\n{r.get('summary', r['content'][:300])}")
+            parts.append(f"【{r['report_date']}】\n{r['content'][:8000]}")
         daily_summaries = "\n\n---\n\n".join(parts)
 
     user_prompt = WEEKLY_REPORT_USER_TEMPLATE.format(
@@ -130,8 +173,16 @@ async def generate_weekly_report() -> str:
         daily_summaries=daily_summaries,
     )
 
+    if not daily_reports or config.DRY_RUN or not config.DEEPSEEK_API_KEY:
+        report_content = (
+            f"# 拉美资讯周报 {week_start} ~ {week_end}\n\n"
+            "当前为资料汇编模式，未调用模型、未进行周度风险研判。\n\n" + daily_summaries
+        )
+        await save_weekly_report(week_start, week_end, report_content)
+        return report_content
+
     try:
-        response = await llm_client.chat.completions.create(
+        response = await get_llm_client().chat.completions.create(
             model=config.LLM_MODEL,
             messages=[
                 {"role": "system", "content": WEEKLY_REPORT_SYSTEM},
@@ -140,9 +191,12 @@ async def generate_weekly_report() -> str:
             max_tokens=5000,
             temperature=0.4,
         )
-        report_content = response.choices[0].message.content or ""
+        choice = response.choices[0]
+        report_content = choice.message.content or ""
+        if choice.finish_reason != "stop" or not report_content.strip():
+            raise ValueError("Weekly model output is empty or incomplete.")
     except Exception as e:
-        logger.error("LLM call failed for weekly report: %s", e)
+        logger.error("Weekly model step failed (%s)", type(e).__name__)
         raise
 
     await save_weekly_report(week_start, week_end, report_content)
@@ -158,12 +212,12 @@ def _extract_risk_level(content: str) -> str:
     medium_signals = ["🟡中等风险", "中等风险", "medium risk", "需关注", "值得注意"]
 
     for sig in high_signals:
-        if sig in content:
+        if sig.lower() in content_lower:
             return "HIGH"
     for sig in medium_signals:
-        if sig in content:
+        if sig.lower() in content_lower:
             return "MEDIUM"
-    return "LOW"
+    return "UNKNOWN"
 
 
 if __name__ == "__main__":

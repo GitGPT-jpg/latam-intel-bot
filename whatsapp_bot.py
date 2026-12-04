@@ -1,10 +1,11 @@
 """
 WhatsApp Bot 模块 - 消息发送与智能对话处理
 """
+
 import asyncio
 import logging
 import httpx
-from openai import AsyncOpenAI
+from llm import create_llm_client
 from config import config
 from database import (
     get_latest_daily_report,
@@ -15,18 +16,27 @@ from prompts import CHAT_SYSTEM_TEMPLATE, CHAT_USER_PREFIX
 
 logger = logging.getLogger(__name__)
 
-llm_client = AsyncOpenAI(
-    api_key=config.DEEPSEEK_API_KEY,
-    base_url=config.DEEPSEEK_BASE_URL,
-)
+llm_client = None
 
-WHATSAPP_API_URL = (
-    f"https://graph.facebook.com/v25.0/{config.WHATSAPP_PHONE_NUMBER_ID}/messages"
-)
+
+def get_llm_client():
+    global llm_client
+    if llm_client is None:
+        llm_client = create_llm_client()
+    return llm_client
+
+
+WHATSAPP_API_URL = f"https://graph.facebook.com/v25.0/{config.WHATSAPP_PHONE_NUMBER_ID}/messages"
 
 
 async def send_text_message(to_phone: str, text: str) -> bool:
     """发送文本消息到指定 WhatsApp 号码"""
+    if config.DRY_RUN:
+        logger.info("Dry run: text delivery skipped (%d characters)", len(text))
+        return False
+    if not config.WHATSAPP_ACCESS_TOKEN or not config.WHATSAPP_PHONE_NUMBER_ID:
+        logger.warning("WhatsApp is not configured")
+        return False
     headers = {
         "Authorization": f"Bearer {config.WHATSAPP_ACCESS_TOKEN}",
         "Content-Type": "application/json",
@@ -51,8 +61,10 @@ async def send_text_message(to_phone: str, text: str) -> bool:
                 err = data.get("error", {})
                 logger.error(
                     "WhatsApp API error %s to %s: code=%s msg=%s",
-                    resp.status_code, to_phone,
-                    err.get("code"), err.get("message", resp.text)
+                    resp.status_code,
+                    to_phone,
+                    err.get("code"),
+                    err.get("message", resp.text),
                 )
                 return False
         except Exception as e:
@@ -67,10 +79,16 @@ async def send_template_message(
     parameters: list[dict] | None = None,
 ) -> bool:
     """发送模板消息（用于主动发起会话，绕过24小时窗口限制）。
-    
+
     parameters 格式（POSITIONAL 模板变量）：
     [{"type": "text", "text": "值1"}, {"type": "text", "text": "值2"}]
     """
+    if config.DRY_RUN:
+        logger.info("Dry run: template delivery skipped")
+        return False
+    if not config.WHATSAPP_ACCESS_TOKEN or not config.WHATSAPP_PHONE_NUMBER_ID:
+        logger.warning("WhatsApp is not configured")
+        return False
     headers = {
         "Authorization": f"Bearer {config.WHATSAPP_ACCESS_TOKEN}",
         "Content-Type": "application/json",
@@ -80,9 +98,7 @@ async def send_template_message(
         "language": {"code": lang},
     }
     if parameters:
-        template["components"] = [
-            {"type": "BODY", "parameters": parameters}
-        ]
+        template["components"] = [{"type": "BODY", "parameters": parameters}]
     payload = {
         "messaging_product": "whatsapp",
         "to": to_phone,
@@ -101,8 +117,10 @@ async def send_template_message(
                 err = data.get("error", {})
                 logger.error(
                     "Template send error %s to %s: code=%s msg=%s",
-                    resp.status_code, to_phone,
-                    err.get("code"), err.get("message", resp.text),
+                    resp.status_code,
+                    to_phone,
+                    err.get("code"),
+                    err.get("message", resp.text),
                 )
                 return False
         except Exception as e:
@@ -112,25 +130,26 @@ async def send_template_message(
 
 def _clean_for_template(text: str) -> str:
     """清洗文本，移除 Markdown 格式符号，并把换行替换为分隔符。
-    
+
     WhatsApp 模板参数严格要求：不能含换行符、制表符或超过4个连续空格。
     """
     import re
+
     # 去掉 markdown 加粗/斜体
-    text = re.sub(r'\*{1,2}([^*]+)\*{1,2}', r'\1', text)
+    text = re.sub(r"\*{1,2}([^*]+)\*{1,2}", r"\1", text)
     # 去掉 markdown 标题符
-    text = re.sub(r'^#{1,4}\s*', '', text, flags=re.MULTILINE)
+    text = re.sub(r"^#{1,4}\s*", "", text, flags=re.MULTILINE)
     # 去掉分割线
-    text = re.sub(r'^[-=━─]{3,}\s*$', '', text, flags=re.MULTILINE)
+    text = re.sub(r"^[-=━─]{3,}\s*$", "", text, flags=re.MULTILINE)
     # 去掉全角括号
-    text = re.sub(r'[【】〖〗]', '', text)
+    text = re.sub(r"[【】〖〗]", "", text)
     # 把换行符转成分隔符（满足模板参数不允许 \n 的要求）
-    text = re.sub(r'\n+', ' ｜ ', text)
+    text = re.sub(r"\n+", " ｜ ", text)
     # 压缩多余空格
-    text = re.sub(r'\s{4,}', '   ', text)
+    text = re.sub(r"\s{4,}", "   ", text)
     # 清理首尾多余分隔符
-    text = re.sub(r'^(\s*｜\s*)+', '', text)
-    text = re.sub(r'(\s*｜\s*)+$', '', text)
+    text = re.sub(r"^(\s*｜\s*)+", "", text)
+    text = re.sub(r"(\s*｜\s*)+$", "", text)
     return text.strip()
 
 
@@ -148,31 +167,32 @@ def _extract_report_summary(report_content: str, max_length: int = 700) -> str:
                     snippet = snippet[:end]
                     break
             else:
-                snippet = snippet[:max_length * 2]
+                snippet = snippet[: max_length * 2]
             # 找到第一个 • 或数字列表起点，从那里截取（去掉标题行）
-            bullet_idx = snippet.find('•')
+            bullet_idx = snippet.find("•")
             if bullet_idx > 0:
                 snippet = snippet[bullet_idx:]
             snippet = _clean_for_template(snippet)
             if len(snippet) > max_length:
-                snippet = snippet[:max_length - 3] + "..."
+                snippet = snippet[: max_length - 3] + "..."
             return snippet
 
     # 回退：取正文前 max_length 字符
     text = _clean_for_template(report_content)
     if len(text) > max_length:
-        text = text[:max_length - 3] + "..."
+        text = text[: max_length - 3] + "..."
     return text
 
 
 async def send_report_to_all(report_content: str, report_type: str = "日报") -> dict:
     """向所有目标号码推送日报，使用已审批的 latam_daily_brief 模板。
-    
+
     模板变量：
     {{1}} = 日期（如 2026-05-07）
     {{2}} = 要点摘要（约 600-700 字符）
     """
     import datetime
+
     if not config.TARGET_PHONE_NUMBERS:
         logger.warning("No target phone numbers configured")
         return {"success": 0, "failed": 0}
@@ -207,7 +227,7 @@ _REPORT_KEYWORDS = {"日报", "报告", "今日", "发送", "发报告", "send",
 
 async def handle_incoming_message(phone: str, user_message: str):
     """处理用户来的 WhatsApp 消息，生成 AI 回复并发送。
-    
+
     特殊关键词（日报/发送/hi 等）直接推送最新日报全文，
     其他消息走 LLM 智能问答。
     """
@@ -236,16 +256,19 @@ async def handle_incoming_message(phone: str, user_message: str):
     # ── 普通问答：调用 LLM ──────────────────────────────────
     latest_report = await get_latest_daily_report()
     if latest_report:
-        report_context = f"最新日报日期：{latest_report['report_date']}\n\n{latest_report['content'][:3000]}"
+        report_context = (
+            f"最新日报日期：{latest_report['report_date']}\n\n{latest_report['content'][:3000]}"
+        )
     else:
         report_context = "目前尚无日报数据，系统刚刚启动。"
 
     history = await get_conversation_history(phone, limit=8)
 
     messages = [
-        {"role": "system", "content": CHAT_SYSTEM_TEMPLATE.format(
-            latest_report_context=report_context
-        )},
+        {
+            "role": "system",
+            "content": CHAT_SYSTEM_TEMPLATE.format(latest_report_context=report_context),
+        },
     ]
     for h in history:
         messages.append({"role": h["role"], "content": h["content"]})
@@ -254,7 +277,7 @@ async def handle_incoming_message(phone: str, user_message: str):
         messages.append({"role": "user", "content": CHAT_USER_PREFIX.format(question=user_message)})
 
     try:
-        response = await llm_client.chat.completions.create(
+        response = await get_llm_client().chat.completions.create(
             model=config.LLM_MODEL,
             messages=messages,
             max_tokens=1500,

@@ -1,7 +1,6 @@
 """
 定时任务模块 - APScheduler 管理日报、周报、采集的定时执行
 """
-import asyncio
 import logging
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -39,7 +38,8 @@ async def _job_daily_report():
 
         report_content = await generate_daily_report(report_date)
         results = await send_report_to_all(report_content, "日报")
-        await mark_report_sent(report_date)
+        if results.get("success", 0) > 0 and results.get("failed", 0) == 0:
+            await mark_report_sent(report_date)
         logger.info("⏰ daily_report done: %s, sent %s", report_date, results)
     except Exception as e:
         logger.error("⏰ daily_report failed: %s", e)
@@ -61,7 +61,8 @@ async def _job_weekly_report():
 
         report_content = await generate_weekly_report()
         results = await send_report_to_all(report_content, "周报")
-        await mark_weekly_report_sent(week_start)
+        if results.get("success", 0) > 0 and results.get("failed", 0) == 0:
+            await mark_weekly_report_sent(week_start)
         logger.info("⏰ weekly_report done, sent %s", results)
     except Exception as e:
         logger.error("⏰ weekly_report failed: %s", e)
@@ -80,12 +81,11 @@ async def _job_weekly_cleanup_and_report():
         tz = pytz.timezone(config.TIMEZONE)
         today = datetime.now(tz).date()
         week_start = (today - timedelta(days=6)).strftime("%Y-%m-%d")
-        week_end = today.strftime("%Y-%m-%d")
-
         # 生成周报（在清理前，确保数据完整）
         report_content = await generate_weekly_report()
         results = await send_report_to_all(report_content, "周报")
-        await mark_weekly_report_sent(week_start)
+        if results.get("success", 0) > 0 and results.get("failed", 0) == 0:
+            await mark_weekly_report_sent(week_start)
         logger.info("⏰ weekly_report done, sent %s", results)
 
         # 清理7天前旧数据
@@ -100,6 +100,8 @@ async def _job_weekly_cleanup_and_report():
 
 def start_scheduler():
     """启动所有定时任务"""
+    if not config.SCHEDULER_ENABLED or scheduler.running:
+        return
     tz = pytz.timezone(config.TIMEZONE)
 
     # 每6小时采集一次新闻（00:00 / 06:00 / 12:00 / 18:00）
@@ -138,7 +140,7 @@ def start_scheduler():
 
     scheduler.start()
     logger.info(
-        "Scheduler started. Daily report at %02d:%02d %s. Weekly report: Monday 08:30.",
+        "Scheduler started. Daily report at %02d:%02d %s. Weekly report: Monday 06:00.",
         config.DAILY_REPORT_HOUR,
         config.DAILY_REPORT_MINUTE,
         config.TIMEZONE,

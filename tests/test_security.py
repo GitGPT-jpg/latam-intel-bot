@@ -1,0 +1,162 @@
+import hashlib
+import hmac
+import json
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+import app as application
+from config import config
+from llm import create_llm_client
+from security import verify_webhook_signature
+
+
+@pytest.fixture
+def client():
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=application.app), base_url="http://test"
+    )
+
+
+@pytest.fixture(autouse=True)
+def safe_config(monkeypatch):
+    monkeypatch.setattr(config, "ADMIN_API_TOKEN", "test-admin")
+    monkeypatch.setattr(config, "WHATSAPP_APP_SECRET", "test-secret")
+    monkeypatch.setattr(config, "WHATSAPP_VERIFY_TOKEN", "test-verify")
+    monkeypatch.setattr(config, "TARGET_PHONE_NUMBERS", ["test-recipient"])
+    monkeypatch.setattr(config, "DRY_RUN", True)
+
+
+def signed(data):
+    raw = json.dumps(data).encode()
+    signature = "sha256=" + hmac.new(b"test-secret", raw, hashlib.sha256).hexdigest()
+    return raw, {"x-hub-signature-256": signature}
+
+
+async def test_management_is_fail_closed(client, monkeypatch):
+    async with client:
+        assert (await client.get("/admin/db-stats")).status_code == 401
+        assert (
+            await client.get("/admin/db-stats", headers={"Authorization": "Bearer wrong"})
+        ).status_code == 401
+        monkeypatch.setattr(config, "ADMIN_API_TOKEN", "")
+        assert (await client.get("/admin/db-stats")).status_code == 503
+
+
+async def test_authorized_management(client, monkeypatch):
+    import database
+
+    monkeypatch.setattr(database, "get_news_stats", AsyncMock(return_value={"total": 7}))
+    async with client:
+        response = await client.get(
+            "/admin/db-stats", headers={"Authorization": "Bearer test-admin"}
+        )
+        assert response.status_code == 200
+        assert response.json()["total"] == 7
+
+
+async def test_unsigned_or_tampered_webhook(client):
+    raw, headers = signed({"entry": []})
+    async with client:
+        assert (await client.post("/webhook", content=raw)).status_code == 403
+        assert (
+            await client.post("/webhook", content=raw + b" ", headers=headers)
+        ).status_code == 403
+        assert (await client.post("/webhook", content=raw, headers=headers)).status_code == 200
+
+
+async def test_empty_verify_token_rejected(client, monkeypatch):
+    monkeypatch.setattr(config, "WHATSAPP_VERIFY_TOKEN", "")
+    async with client:
+        assert (
+            await client.get("/webhook", params={"hub.mode": "subscribe", "hub.verify_token": ""})
+        ).status_code == 403
+
+
+async def test_payload_limit(client, monkeypatch):
+    monkeypatch.setattr(config, "WEBHOOK_MAX_BYTES", 10)
+    async with client:
+        assert (await client.post("/webhook", content=b"x" * 11)).status_code == 413
+
+
+async def test_all_entries_processed_and_allowlist(client, monkeypatch):
+    queued = []
+    monkeypatch.setattr(application, "_queue_message", lambda p, t: queued.append((p, t)))
+
+    def message(p, t):
+        return {"from": p, "type": "text", "text": {"body": t}}
+
+    data = {
+        "entry": [
+            {"changes": [{"value": {"messages": [message("test-recipient", "first")]}}]},
+            {
+                "changes": [
+                    {
+                        "value": {
+                            "messages": [
+                                message("test-recipient", "second"),
+                                message("stranger", "not allowed"),
+                            ]
+                        }
+                    }
+                ]
+            },
+        ]
+    }
+    raw, headers = signed(data)
+    async with client:
+        assert (await client.post("/webhook", content=raw, headers=headers)).status_code == 200
+    assert queued == [("test-recipient", "first"), ("test-recipient", "second")]
+
+
+async def test_invalid_signed_structure(client):
+    raw, headers = signed({"entry": [None]})
+    async with client:
+        assert (await client.post("/webhook", content=raw, headers=headers)).status_code == 400
+
+
+async def test_capacity_backpressure(client, monkeypatch):
+    monkeypatch.setattr(config, "WEBHOOK_MAX_TASKS", 0)
+    raw, headers = signed(
+        {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "messages": [
+                                    {
+                                        "from": "test-recipient",
+                                        "type": "text",
+                                        "text": {"body": "hello"},
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        }
+    )
+    async with client:
+        assert (await client.post("/webhook", content=raw, headers=headers)).status_code == 503
+
+
+def test_missing_key_is_only_required_on_model_use(monkeypatch):
+    monkeypatch.setattr(config, "DEEPSEEK_API_KEY", "")
+    with pytest.raises(RuntimeError, match="not configured"):
+        create_llm_client()
+
+
+def test_signature_fails_without_secret(monkeypatch):
+    monkeypatch.setattr(config, "WHATSAPP_APP_SECRET", "")
+    assert not verify_webhook_signature(b"{}", "sha256=anything")
+
+
+async def test_dry_run_never_sends(monkeypatch):
+    import whatsapp_bot
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", AsyncMock(side_effect=AssertionError("network")))
+    assert await whatsapp_bot.send_text_message("test-recipient", "hello") is False
+    assert await whatsapp_bot.send_template_message("test-recipient") is False

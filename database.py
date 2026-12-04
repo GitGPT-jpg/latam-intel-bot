@@ -3,21 +3,42 @@
 表：news_items, daily_reports, weekly_reports, conversations
 """
 import aiosqlite
-import json
 import logging
-from datetime import datetime, date
+from contextlib import asynccontextmanager
+from datetime import datetime, date, timedelta, timezone
 from pathlib import Path
 from config import config
+from news_utils import as_utc, normalize_news_url, parse_published_at, published_within
 
 logger = logging.getLogger(__name__)
 
 DB_PATH = config.DATABASE_PATH
+BUSY_TIMEOUT_MS = 10_000
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+@asynccontextmanager
+async def _connect():
+    """Apply per-connection settings; WAL is enabled once during init_db."""
+    async with aiosqlite.connect(
+        DB_PATH, timeout=BUSY_TIMEOUT_MS / 1000
+    ) as db:
+        async with db.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}"):
+            pass
+        async with db.execute("PRAGMA synchronous=NORMAL"):
+            pass
+        yield db
 
 
 async def init_db():
     """初始化数据库，创建所有表"""
     Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with _connect() as db:
+        async with db.execute("PRAGMA journal_mode=WAL") as cursor:
+            await cursor.fetchone()
         await db.executescript("""
             CREATE TABLE IF NOT EXISTS news_items (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -64,105 +85,111 @@ async def init_db():
             CREATE INDEX IF NOT EXISTS idx_conv_phone ON conversations(phone);
         """)
         await db.commit()
-    logger.info("Database initialized at %s", DB_PATH)
+    logger.info("Database initialized")
 
 
 async def save_news_items(items: list[dict]):
-    """批量保存新闻条目，忽略重复 URL"""
+    """过滤无效条目、规范化 URL/UTC 时间，返回实际插入数。"""
     if not items:
         return 0
-    now = datetime.utcnow().isoformat()
+    now = _utc_now().isoformat()
     saved = 0
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with _connect() as db:
         for item in items:
+            if not isinstance(item, dict):
+                continue
+            title = item.get("title")
+            url = normalize_news_url(item.get("url"))
+            if not isinstance(title, str) or not title.strip() or url is None:
+                continue
+            published = parse_published_at(item.get("published_at"))
+            raw_published = item.get("published_at")
+            published_at = (
+                published.isoformat() if published is not None
+                else raw_published if isinstance(raw_published, str) else ""
+            )
             try:
-                await db.execute(
+                async with db.execute(
                     """INSERT OR IGNORE INTO news_items
                        (topic, title, description, url, source, published_at, collected_at, country, language)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
-                        item.get("topic", ""),
-                        item.get("title", ""),
+                        item.get("topic") or "",
+                        title.strip(),
                         item.get("description", ""),
-                        item.get("url", ""),
+                        url,
                         item.get("source", ""),
-                        item.get("published_at", ""),
+                        published_at,
                         now,
                         item.get("country", ""),
                         item.get("language", "en"),
                     ),
-                )
-                saved += 1
-            except Exception as e:
-                logger.warning("Failed to save news item: %s", e)
+                ) as cursor:
+                    saved += max(cursor.rowcount, 0)
+            except (aiosqlite.Error, TypeError, ValueError) as exc:
+                logger.warning("Failed to save news item (%s)", type(exc).__name__)
         await db.commit()
     return saved
 
 
-async def get_recent_news(hours: int = 24, limit: int = 200) -> list[dict]:
-    """获取发布时间在 hours 小时内的新闻（采集窗口放宽到 hours*2 确保覆盖）"""
-    from datetime import timedelta
+async def get_recent_news(
+    hours: int = 24, limit: int = 200, *, as_of: datetime | None = None
+) -> list[dict]:
+    """按真实 UTC 发布时间筛选、倒序排列，最后限制数量。
 
-    # 采集时间窗口放宽，确保捞到足够素材
-    collection_cutoff = (datetime.utcnow() - timedelta(hours=hours * 2)).isoformat()
-    published_from = datetime.utcnow() - timedelta(hours=hours)
-
-    async with aiosqlite.connect(DB_PATH) as db:
+    读取旧库中的混合时间格式；不得在解析前按 topic 或采集时间截断。
+    返回原有列名，并过滤旧库里的无效条目和规范化后重复的 URL。
+    """
+    if hours <= 0 or limit <= 0:
+        return []
+    now = as_utc(as_of) if as_of is not None else _utc_now()
+    published_from = now - timedelta(hours=hours)
+    candidates = []
+    async with _connect() as db:
         db.row_factory = aiosqlite.Row
-        async with db.execute(
-            """SELECT * FROM news_items
-               WHERE collected_at >= ?
-               ORDER BY topic, collected_at DESC
-               LIMIT ?""",
-            (collection_cutoff, limit * 4),
-        ) as cursor:
-            rows = await cursor.fetchall()
-
-    # 按 published_at 过滤，确保新闻真正新鲜
+        async with db.execute("SELECT * FROM news_items") as cursor:
+            async for row in cursor:
+                item = dict(row)
+                title = item.get("title")
+                url = normalize_news_url(item.get("url"))
+                published = parse_published_at(item.get("published_at"))
+                if (
+                    isinstance(title, str) and title.strip() and url is not None
+                    and published_within(published, published_from, now=now)
+                ):
+                    item["url"] = url
+                    candidates.append((published, item["id"], item))
+    candidates.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
     results = []
-    for row in rows:
-        item = dict(row)
-        if _published_within(item.get("published_at", ""), published_from):
-            results.append(item)
-
-    return results[:limit]
+    seen_urls = set()
+    for _, _, item in candidates:
+        if item["url"] in seen_urls:
+            continue
+        seen_urls.add(item["url"])
+        results.append(item)
+        if len(results) == limit:
+            break
+    return results
 
 
 def _published_within(published_str: str, from_dt: datetime) -> bool:
-    """判断 published_at 字符串是否晚于 from_dt，无法解析则保留"""
-    if not published_str:
-        return True
-    # ISO 8601 (NewsAPI: "2026-04-30T12:00:00Z")
-    try:
-        dt = datetime.strptime(published_str[:19], "%Y-%m-%dT%H:%M:%S")
-        return dt >= from_dt
-    except Exception:
-        pass
-    # GDELT ("20260430T120000Z")
-    try:
-        dt = datetime.strptime(published_str[:15], "%Y%m%dT%H%M%S")
-        return dt >= from_dt
-    except Exception:
-        pass
-    # RFC 2822 (Google News RSS: "Wed, 30 Apr 2026 12:00:00 GMT")
-    try:
-        from email.utils import parsedate_to_datetime
-        from datetime import timezone
-        dt = parsedate_to_datetime(published_str)
-        return dt.replace(tzinfo=None) >= from_dt
-    except Exception:
-        pass
-    return True  # 无法解析，保留
+    """兼容旧调用；未知时间及超前五分钟以上的时间均排除。"""
+    return published_within(published_str, from_dt, now=_utc_now())
 
 
 async def save_daily_report(report_date: str, content: str, summary: str, risk_level: str):
     """保存日报"""
-    now = datetime.utcnow().isoformat()
-    async with aiosqlite.connect(DB_PATH) as db:
+    now = _utc_now().isoformat()
+    async with _connect() as db:
         await db.execute(
-            """INSERT OR REPLACE INTO daily_reports
+            """INSERT INTO daily_reports
                (report_date, content, summary, risk_level, created_at, sent)
-               VALUES (?, ?, ?, ?, ?, 0)""",
+               VALUES (?, ?, ?, ?, ?, 0)
+               ON CONFLICT(report_date) DO UPDATE SET
+                   content = excluded.content,
+                   summary = excluded.summary,
+                   risk_level = excluded.risk_level,
+                   created_at = excluded.created_at""",
             (report_date, content, summary, risk_level, now),
         )
         await db.commit()
@@ -170,7 +197,7 @@ async def save_daily_report(report_date: str, content: str, summary: str, risk_l
 
 async def get_daily_report(report_date: str) -> dict | None:
     """获取指定日期日报"""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with _connect() as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM daily_reports WHERE report_date = ?", (report_date,)
@@ -181,7 +208,7 @@ async def get_daily_report(report_date: str) -> dict | None:
 
 async def get_latest_daily_report() -> dict | None:
     """获取最新日报"""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with _connect() as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM daily_reports ORDER BY report_date DESC LIMIT 1"
@@ -192,22 +219,39 @@ async def get_latest_daily_report() -> dict | None:
 
 async def mark_report_sent(report_date: str):
     """标记日报已发送"""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with _connect() as db:
         await db.execute(
             "UPDATE daily_reports SET sent = 1 WHERE report_date = ?", (report_date,)
         )
         await db.commit()
 
 
-async def get_recent_daily_reports(days: int = 7) -> list[dict]:
-    """获取最近 N 天的日报（用于生成周报）"""
-    async with aiosqlite.connect(DB_PATH) as db:
+async def get_recent_daily_reports(
+    days: int = 7, end_date: date | str | None = None
+) -> list[dict]:
+    """获取含 end_date 在内的最近 N 个自然日，不用陈旧报告补足数量。
+
+    end_date 默认 UTC 今天；周报可显式传入其业务时区的结束日期。
+    """
+    if days <= 0:
+        return []
+    if end_date is None:
+        end_date = _utc_now().date()
+    elif isinstance(end_date, str):
+        end_date = date.fromisoformat(end_date)
+    elif isinstance(end_date, datetime):
+        end_date = end_date.date()
+    if not isinstance(end_date, date):
+        raise TypeError("end_date must be a date or ISO date string")
+    start_date = end_date - timedelta(days=days - 1)
+    async with _connect() as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """SELECT * FROM daily_reports
-               ORDER BY report_date DESC
-               LIMIT ?""",
-            (days,),
+               WHERE report_date >= ? AND report_date <= ?
+                 AND date(report_date) = report_date
+               ORDER BY report_date DESC""",
+            (start_date.isoformat(), end_date.isoformat()),
         ) as cursor:
             rows = await cursor.fetchall()
     return [dict(r) for r in rows]
@@ -215,12 +259,16 @@ async def get_recent_daily_reports(days: int = 7) -> list[dict]:
 
 async def save_weekly_report(week_start: str, week_end: str, content: str):
     """保存周报"""
-    now = datetime.utcnow().isoformat()
-    async with aiosqlite.connect(DB_PATH) as db:
+    now = _utc_now().isoformat()
+    async with _connect() as db:
         await db.execute(
-            """INSERT OR REPLACE INTO weekly_reports
+            """INSERT INTO weekly_reports
                (week_start, week_end, content, created_at, sent)
-               VALUES (?, ?, ?, ?, 0)""",
+               VALUES (?, ?, ?, ?, 0)
+               ON CONFLICT(week_start) DO UPDATE SET
+                   week_end = excluded.week_end,
+                   content = excluded.content,
+                   created_at = excluded.created_at""",
             (week_start, week_end, content, now),
         )
         await db.commit()
@@ -228,7 +276,7 @@ async def save_weekly_report(week_start: str, week_end: str, content: str):
 
 async def mark_weekly_report_sent(week_start: str):
     """标记周报已发送"""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with _connect() as db:
         await db.execute(
             "UPDATE weekly_reports SET sent = 1 WHERE week_start = ?", (week_start,)
         )
@@ -237,8 +285,8 @@ async def mark_weekly_report_sent(week_start: str):
 
 async def save_conversation(phone: str, role: str, content: str):
     """保存一条对话消息"""
-    now = datetime.utcnow().isoformat()
-    async with aiosqlite.connect(DB_PATH) as db:
+    now = _utc_now().isoformat()
+    async with _connect() as db:
         await db.execute(
             "INSERT INTO conversations (phone, role, content, created_at) VALUES (?, ?, ?, ?)",
             (phone, role, content, now),
@@ -248,7 +296,7 @@ async def save_conversation(phone: str, role: str, content: str):
 
 async def get_conversation_history(phone: str, limit: int = 10) -> list[dict]:
     """获取指定手机号的最近对话历史"""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with _connect() as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """SELECT role, content FROM conversations
@@ -264,9 +312,8 @@ async def get_conversation_history(phone: str, limit: int = 10) -> list[dict]:
 
 async def cleanup_old_news(days: int = 7) -> int:
     """删除 days 天前的新闻，保持数据库精简"""
-    from datetime import timedelta
-    cutoff = (datetime.utcnow() - timedelta(days=days)).isoformat()
-    async with aiosqlite.connect(DB_PATH) as db:
+    cutoff = (_utc_now() - timedelta(days=days)).isoformat()
+    async with _connect() as db:
         cursor = await db.execute(
             "DELETE FROM news_items WHERE collected_at < ?", (cutoff,)
         )
@@ -278,7 +325,7 @@ async def cleanup_old_news(days: int = 7) -> int:
 
 async def get_news_stats() -> dict:
     """返回数据库新闻统计，供周报使用"""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with _connect() as db:
         db.row_factory = aiosqlite.Row
         total = (await (await db.execute("SELECT COUNT(*) FROM news_items")).fetchone())[0]
         by_topic = await (await db.execute(

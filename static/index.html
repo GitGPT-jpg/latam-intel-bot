@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <title>拉美情报 · 每日简报</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳至简报内容</a>
+  <div class="workspace">
+    <aside class="sidebar" aria-label="简报导航">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">LA</span>
+        <div><strong>拉美情报</strong><span class="brand-caption">LATAM INTELLIGENCE</span></div>
+      </div>
+      <p class="sidebar-intro">把区域变化，读成清晰判断。</p>
+      <nav class="primary-nav" aria-label="工作台">
+        <button id="latest-button" class="nav-button" type="button">每日简报<span>最新一期</span></button>
+        <a href="#sources-panel">来源与质量</a>
+      </nav>
+      <details class="history" open>
+        <summary>日期历史 <span id="history-count" class="count-label">0 期</span></summary>
+        <p id="history-status" class="muted small">正在读取已保存简报…</p>
+        <div id="history-list" class="history-list" aria-label="选择简报日期"></div>
+      </details>
+      <div class="sidebar-bottom">
+        <span id="mode-label" class="mode-label">真实数据 · 只读</span>
+        <button id="demo-button" class="button button-quiet" type="button">查看演示数据</button>
+        <details id="usage-guide" class="guide">
+          <summary>使用说明</summary>
+          <p>此页面只读取已保存的日报，不采集新闻、不调用模型，也不投递消息。</p>
+          <p>选择日期后，按主题、国家和风险筛选。展开「查看证据」，核对来源与分析依据。</p>
+          <p>打印与 Markdown 下载仅包含当前简报及筛选结果。敏感信息会被遮蔽，非公开链接不会导出。</p>
+          <p>打印时请关闭浏览器的页眉和页脚，避免附带访问地址。</p>
+        </details>
+      </div>
+    </aside>
+
+    <main id="main-content" class="main" tabindex="-1" aria-busy="true">
+      <header class="page-header">
+        <div>
+          <p class="eyebrow">区域观察 / DAILY BRIEFING</p>
+          <h1>拉美情报 · 每日简报</h1>
+          <p class="page-description">先看要点，再看事实。让每一个判断，都有出处。</p>
+        </div>
+        <div class="page-actions" aria-label="简报操作">
+          <button id="refresh-button" class="button" type="button">读取最新</button>
+          <button id="print-button" class="button" type="button" disabled>打印简报</button>
+          <button id="download-button" class="button button-primary" type="button" disabled>下载 Markdown</button>
+        </div>
+      </header>
+
+      <section id="demo-banner" class="demo-banner" aria-labelledby="demo-heading" hidden>
+        <div>
+          <h2 id="demo-heading" tabindex="-1">演示数据 · 非真实新闻</h2>
+          <p>所有事件、事实与来源均为虚构示例，仅用于体验阅读界面。演示不会生成或投递任何简报。</p>
+        </div>
+        <button id="exit-demo-button" class="button" type="button">返回真实数据</button>
+      </section>
+
+      <p id="live-status" class="live-status" role="status" aria-live="polite" aria-atomic="true">正在读取简报，请稍候…</p>
+
+      <section id="error-state" class="state-card error-state" role="alert" hidden>
+        <p class="eyebrow">读取未完成</p>
+        <h2 id="error-title">暂时无法读取简报</h2>
+        <p id="error-message"></p>
+        <div class="state-actions">
+          <button id="retry-button" class="button button-primary" type="button">重试读取</button>
+          <button id="error-demo-button" class="button" type="button">查看演示数据</button>
+        </div>
+      </section>
+
+      <section id="empty-state" class="state-card" hidden>
+        <p class="eyebrow">从一份简报开始</p>
+        <h2 id="empty-title">还没有可阅读的简报</h2>
+        <p id="empty-message">当服务保存第一份日报后，这里就会显示内容。此页面不会主动生成新闻。</p>
+        <ol class="onboarding">
+          <li><strong>读取已有日报</strong><span>点击「读取最新」，查看服务已保存的内容。</span></li>
+          <li><strong>按关切筛选</strong><span>围绕主题、国家、风险，聚焦需要的信息。</span></li>
+          <li><strong>核对事实与证据</strong><span>区分已报道事实和分析判断，再回到原始来源。</span></li>
+        </ol>
+        <button id="empty-demo-button" class="button button-primary" type="button">体验演示 · 非真实新闻</button>
+      </section>
+
+      <div id="report-shell" hidden>
+        <section class="report-overview" aria-labelledby="overview-heading">
+          <div class="report-meta">
+            <p><time id="report-date"></time><span id="report-created" class="muted"></span></p>
+            <span id="report-kind" class="tag">已保存简报</span>
+          </div>
+          <h2 id="overview-heading">今日要点</h2>
+          <p id="executive-summary" class="executive-summary"></p>
+          <dl class="overview-stats">
+            <div><dt>当前要点 / 全部</dt><dd id="story-count">0 / 0</dd></div>
+            <div><dt>当前引用来源</dt><dd id="source-count">0</dd></div>
+            <div><dt>整期风险判断</dt><dd id="risk-value">未评定</dd></div>
+          </dl>
+        </section>
+
+        <section id="filter-panel" class="filter-panel" aria-label="筛选简报要点">
+          <div class="filter-fields">
+            <label for="topic-filter">主题<select id="topic-filter"><option value="">全部主题</option></select></label>
+            <label for="country-filter">国家<select id="country-filter"><option value="">全部国家</option></select></label>
+            <label for="risk-filter">风险<select id="risk-filter"><option value="">全部风险</option></select></label>
+          </div>
+          <button id="clear-filters-button" class="button button-quiet" type="button" disabled>清除筛选</button>
+          <p id="filter-count" class="filter-count">显示全部要点</p>
+        </section>
+
+        <div class="reading-layout">
+          <section class="reading-feed" aria-labelledby="stories-heading">
+            <div class="section-heading"><h2 id="stories-heading">事实与分析</h2><span class="muted small">按简报顺序阅读</span></div>
+            <div id="story-list"></div>
+            <section id="filtered-empty" class="state-card compact-state" hidden>
+              <h3 id="filtered-empty-title">没有符合筛选条件的要点</h3>
+              <p id="filtered-empty-message">试试其他主题、国家或风险，或清除筛选查看全部。</p>
+              <button id="empty-clear-button" class="button" type="button">清除所有筛选</button>
+            </section>
+            <section id="legacy-report" class="story-card" hidden>
+              <h3>原始简报文本</h3>
+              <p class="notice">本期尚无结构化要点，以下为已保存文本。未自动拆分事实与分析，筛选不可用。</p>
+              <pre id="legacy-content" class="legacy-content"></pre>
+            </section>
+          </section>
+
+          <aside id="sources-panel" class="sources-panel" aria-labelledby="sources-heading" tabindex="-1">
+            <section class="quality-card">
+              <p class="eyebrow">READ WITH CONTEXT</p>
+              <h2>质量提示</h2>
+              <dl id="quality-metrics" class="quality-metrics"></dl>
+              <ul id="quality-notes" class="quality-notes"></ul>
+              <p class="quality-disclaimer">可追溯不等于已核实。风险与影响属于分析判断，请结合原始报道独立评估。</p>
+            </section>
+            <section class="source-card">
+              <div class="section-heading"><h2 id="sources-heading">引用来源</h2><span id="evidence-count" class="count-label">0 条</span></div>
+              <p class="muted small">跟随当前筛选，仅显示相关引用。</p>
+              <div id="evidence-list" class="evidence-list"></div>
+            </section>
+          </aside>
+        </div>
+      </div>
+      <footer class="page-footer">拉美情报 · 阅读工作台<span>事实有出处，判断有边界。</span></footer>
+    </main>
+  </div>
+  <noscript><p class="noscript-note">请启用 JavaScript 以读取简报。页面不会自动生成或发送新闻。</p></noscript>
+</body>
+</html>

@@ -1,0 +1,2 @@
+# Keep dependency manifests portable even when the editor retains CRLF locally.
+requirements*.txt text eol=lf

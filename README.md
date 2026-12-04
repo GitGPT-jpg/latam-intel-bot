@@ -2,6 +2,40 @@
 
 # LatAm Intel Bot
 
+## Current development snapshot
+
+The current snapshot adds evidence-bound structured daily briefings, a read-only
+Chinese briefing workspace, authenticated admin routes, signed webhooks, UTC
+freshness filtering, bounded HTTPS RSS fetching, and offline regression tests.
+It is a development checkpoint, not a production delivery certification.
+See [iteration scores and validation boundaries](docs/iteration-log.md).
+
+Start locally without keys or outbound delivery:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt
+PYTHON_DOTENV_DISABLED=1 DRY_RUN=true SCHEDULER_ENABLED=false .venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 8000
+```
+
+Open `http://127.0.0.1:8000/`. The reader never generates or sends reports;
+demo data is opt-in and clearly labelled. `DRY_RUN` disables daily/weekly model
+generation and WhatsApp sends, but **does not disable explicit collection calls
+or every chat-model path**. Keep credentials absent and scheduling disabled for
+offline inspection. Admin endpoints require a locally configured Bearer token;
+POST webhooks require the Meta app secret and an enrolled sender.
+
+`delivery_store.py` is a tested standalone inbox/delivery ledger, **not yet wired
+into live webhook processing or sending**. Durable processing, per-recipient
+delivery receipts, independently evidenced weekly summaries, and production
+integration validation remain unfinished. Public reader endpoints have no
+reader authentication; keep the server local unless reports may be public.
+Stored links and valid JSON do not establish factual correctness.
+
+The sections below describe the original workflow. Template approval must be
+verified in your own Meta account; utility scripts now require explicit flags
+for network calls or mutations. Never commit `.env`, databases or runtime logs.
+
 > **Latin America Intelligence Monitoring System** — An automated news intelligence pipeline that monitors Latin America current affairs across 5 APIs + 35 RSS feeds, generates AI-powered daily/weekly briefings via DeepSeek LLM, and delivers them through WhatsApp Business API.
 
 [![Python](https://img.shields.io/badge/python-3.10+-blue.svg)](https://python.org)

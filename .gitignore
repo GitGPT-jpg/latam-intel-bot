@@ -1,8 +1,16 @@
 .env
+.env.*
+!.env.example
 MEMORY.md
 data/
 logs/
 *.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+*.log
 __pycache__/
 *.pyc
 *.pyo
@@ -17,3 +25,8 @@ env/
 .vscode/
 *.swp
 *.swo
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+artifacts/
