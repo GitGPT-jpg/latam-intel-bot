@@ -10,6 +10,8 @@ import app as application
 from config import config
 from llm import create_llm_client
 from security import verify_webhook_signature
+import whatsapp_bot
+from whatsapp_bot import effective_run, send_text_message, send_template_message, _track_send
 
 
 @pytest.fixture
@@ -163,3 +165,32 @@ async def test_dry_run_never_sends(monkeypatch):
     assert result[0] is False
     result = await whatsapp_bot.send_template_message("test-recipient")
     assert result[0] is False
+
+
+def test_effective_run_reflects_config(monkeypatch):
+    monkeypatch.setattr(config, "DRY_RUN", True)
+    assert effective_run() is False  # dry-run active -> no real delivery
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    assert effective_run() is True  # actually deliver
+
+
+async def test_dry_run_blocks_send_network(monkeypatch):
+    assert await send_text_message("r", "hi") == (False, "")
+    assert await send_template_message("r") == (False, "")
+
+
+async def test_dry_run_blocks_tracking(monkeypatch):
+    called_claim = AsyncMock(return_value=None)
+    called_finish = AsyncMock(return_value=True)
+    monkeypatch.setattr(whatsapp_bot, "claim_delivery", called_claim)
+    monkeypatch.setattr(whatsapp_bot, "finish_delivery", called_finish)
+    result = await _track_send("日报", "2026-05-07", "c", "r", send_template_message)
+    assert result == (False, "", None)
+    assert called_claim.call_count == 0
+    assert called_finish.call_count == 0
+
+
+async def test_missing_token_blocks_when_not_dry_run(monkeypatch):
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    assert await send_text_message("r", "hi") == (False, "")
+    assert await send_template_message("r") == (False, "")

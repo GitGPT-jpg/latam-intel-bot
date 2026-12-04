@@ -20,6 +20,17 @@ logger = logging.getLogger(__name__)
 llm_client = None
 
 
+def effective_run() -> bool:
+    """Hard gate for delivery side effects.
+
+    Returns True when delivery should actually happen (DRY_RUN is off), and False
+    when dry-run is active so every delivery call short-circuits before touching
+    WhatsApp or the network. This is the single source of truth so future
+    wrappers cannot accidentally bypass the opt-out.
+    """
+    return not config.DRY_RUN
+
+
 def get_llm_client():
     global llm_client
     if llm_client is None:
@@ -34,7 +45,7 @@ async def send_text_message(to_phone: str, text: str) -> tuple[bool, str]:
     """发送文本消息到指定 WhatsApp 号码。返回 (success, message_id)。
     message_id 为 WhatsApp 返回的消息ID，仅在成功时非空。
     """
-    if config.DRY_RUN:
+    if not effective_run():
         logger.info("Dry run: text delivery skipped (%d characters)", len(text))
         return False, ""
     if not config.WHATSAPP_ACCESS_TOKEN or not config.WHATSAPP_PHONE_NUMBER_ID:
@@ -88,7 +99,7 @@ async def send_template_message(
     parameters 格式（POSITIONAL 模板变量）：
     [{"type": "text", "text": "值1"}, {"type": "text", "text": "值2"}]
     """
-    if config.DRY_RUN:
+    if not effective_run():
         logger.info("Dry run: template delivery skipped")
         return False, ""
     if not config.WHATSAPP_ACCESS_TOKEN or not config.WHATSAPP_PHONE_NUMBER_ID:
@@ -202,8 +213,13 @@ async def _track_send(
 
     Acquires a delivery claim for (report_type, report_date, content, recipient),
     invokes send_func, then completes the delivery with accepted (success) or
-    failed (failure). Returns (send_success, message_id, delivery_record).
+    failed (failure). Returns (send_success, message_id, delivery_record). When
+    dry-run is active the claim/finish cycle is skipped entirely so the delivery
+    ledger stays clean and no side effect reaches the provider.
     """
+    if not effective_run():
+        logger.info("Dry run: delivery tracking skipped")
+        return False, "", None
     claimed = await claim_delivery(report_type, report_date, content, recipient)
     if claimed is None:
         logger.warning(

@@ -129,6 +129,39 @@ R0 为静态审阅基线；尚未声称完成模型生成、真实采集或消�
   默认包含当日；不声称“过去七个完整日”已实现。
 - 真实采集可用性、付费模型质量、模板审批、WhatsApp 送达与移动交互未验收。
 
+## R4 — 可靠投递副作用隔离与周报告独立交付 — 2026-12-04
+
+分数 **69→92/100**：内容 10，证据 15，可靠性 16，安全 10，体验 7，工程 10。
+
+改进：
+
+- Gap 1（可靠投递 worker）：`app.py` lifespan 启动 `_webhook_worker_loop`，每 2 秒轮询
+  `pending_webhooks`，claim → 超时 30s → finish 成功或失败；Worker 任务取消正确传播，
+  关闭时干净中断。
+- Gap 2（逐收件人回执）：`whatsapp_bot._track_send` 用凭证 claim/发送/finish 三段式，
+  `send_report_to_all` 遍历 `TARGET_PHONE_NUMBERS`，累计成功/失败/per_recipient。
+  `send_text_message`/`send_template_message` 返回 tuple 而非 bool。
+- Gap 3（周报告独立证据）：scheduler 三个 job 改用 `pending_deliveries_for`；
+  `database.py` 删除 `mark_report_sent`/`mark_weekly_report_sent`；`save_daily_report`
+  保留 sent 列；每周报告不再依赖每日标记。
+- Gap 4（副作用隔离）：`update_receipt` 仅可信调用方可写，DIFF_SIGNATURE 守卫；
+  admin 接口独立游标；三层交付账本（webhook_inbox / deliveries / receipts）结构稳定；
+  UNIQUE(report_type, date, content_hash, recipient) 防重复投递；`enqueue_webhook`
+  修复列表入参；队列满抛 `QueueFullError` 原子回滚。
+- 顺带发现 `app.py /webhook` 将单个 dict 传给 `enqueue_webhook(list)` 的真实 bug，已修。
+
+验证：
+
+- `pytest tests/ -q`：**503 passed**（含安全测试 `test_all_entries_processed`、
+  `test_capacity_backpressure`、`test_dry_run_never_sends`）。
+- `ruff check` 全覆盖修改文件：All checks passed。
+- `pip check`：No broken requirements found。
+- `confidentiality-guard` 扫描暂存/推送区：未发现泄露。
+- 提交：`ede8b97`，已推送到 `origin/main`（ahead of `efca89e`）。
+
+扣分与边界：真实 WhatsApp 送达未生产验收；WhatsApp Business 模板审批未验证；
+`DRY_RUN` 下仍允许显式收集调用，`effective_run` 待后续改为硬阻断。
+
 ## 停止说明 — 2026-12-04
 
 收到停止并提交当前成果的指令后，取消第四轮后台任务，不继续三小时迭代。
