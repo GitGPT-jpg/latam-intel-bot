@@ -249,6 +249,26 @@ dry-run 分支额外打 `logger.info(... skipped (DRY_RUN))`，保证无副作�
 下一步可考虑：在 dry-run 段增加 `DRY_RUN` 常驻审计日志，便于回溯"谁在什么时候
 误开了 dry-run"；或对 scheduler 的 `misfire_grace_time` 做环境感知调整。
 
+## R8 — 给 WhatsApp 接收消息处理器加 DRY_RUN 门控
+
+**时间**: 2026-12-04T17:18+08:00
+**提交**: `6fae477`
+
+问题：`handle_incoming_message`（WA 总线收消息入口）用 `get_llm_client().chat.completions.create`
+做 LLM 问答、`save_conversation` 写会话历史、`send_text_message` 推回复，全部无条件执行；
+与 R6 端点级 DRY_RUN 门控不一致，dry-run 时用户发一条消息即触动 LLM 网路 + DB 三重副作用。
+
+修复：在函数入口 `if not effective_run():` 加短路，dry-run 时返回不进入后续。
+
+验证：`pytest tests/` 525 passed（新增 2 个 chat handler 门控测试，dry-run / 真实各一条路径）；
+`ruff check app.py tests/ scheduler.py whatsapp_bot.py` 干净；`pip check` 无断裂依赖。
+
+闭环：交付链路再补一企总线侧入口，`effective_run` 治理覆盖 HTTP 端点 + 定时任务 + WA 收消息三级；
+无新增 UI/配置入口，运维侧只需保持 `DRY_RUN=false`。
+
+风险提示：该守门控是非 Dry-run 时 LLM 问答语义不变，仅不真正发消息；前端若依赖历史会话
+可见性做体验反馈，dry-run 态历史写入被跳过，需留意。
+
 ## 停止说明 — 2026-12-04
 
 收到停止并提交当前成果的指令后，取消第四轮后台任务，不继续三小时迭代。
