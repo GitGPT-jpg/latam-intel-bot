@@ -174,6 +174,28 @@ def test_effective_run_reflects_config(monkeypatch):
     assert effective_run() is True  # actually deliver
 
 
+def test_effective_run_logs_once_on_each_transition(monkeypatch, caplog):
+    """transition logs; no-op calls do not duplicate the log"""
+    import logging
+    from whatsapp_bot import effective_run
+    monkeypatch.setattr(config, "DRY_RUN", True)
+    monkeypatch.setattr("whatsapp_bot._last_dry_run_logged", None)
+    with caplog.at_level(logging.INFO, logger="whatsapp_bot"):
+        effective_run()  # first call: unset -> now (logs once)
+        assert any("DRY_RUN state changed" in r.getMessage() for r in caplog.records)
+        effective_run()  # no state change (no extra log)
+        assert not any(
+            "DRY_RUN state changed" in r.getMessage() for r in caplog.records[1:]
+        )
+        monkeypatch.setattr(config, "DRY_RUN", False)  # reverse transition
+        effective_run()  # should log again
+        transitions = sum(
+            1 for r in caplog.records
+            if "DRY_RUN state changed" in r.getMessage()
+        )
+        assert transitions == 2
+
+
 async def test_dry_run_blocks_send_network(monkeypatch):
     assert await send_text_message("r", "hi") == (False, "")
     assert await send_template_message("r") == (False, "")

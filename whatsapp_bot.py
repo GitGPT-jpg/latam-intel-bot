@@ -18,6 +18,7 @@ from prompts import CHAT_SYSTEM_TEMPLATE, CHAT_USER_PREFIX
 logger = logging.getLogger(__name__)
 
 llm_client = None
+_last_dry_run_logged = None  # 跟踪上次 DRY_RUN 状态，仅在变化时打日志
 
 
 def effective_run() -> bool:
@@ -28,7 +29,16 @@ def effective_run() -> bool:
     WhatsApp or the network. This is the single source of truth so future
     wrappers cannot accidentally bypass the opt-out.
     """
-    return not config.DRY_RUN
+    global _last_dry_run_logged
+    now = not config.DRY_RUN
+    if _last_dry_run_logged is None or _last_dry_run_logged != now:
+        logger.info(
+            "DRY_RUN state changed: %s -> %s",
+            _last_dry_run_logged if _last_dry_run_logged is not None else "unset",
+            now,
+        )
+        _last_dry_run_logged = now
+    return now
 
 
 def get_llm_client():
