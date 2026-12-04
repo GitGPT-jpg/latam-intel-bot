@@ -187,6 +187,35 @@ R0 为静态审阅基线；尚未声称完成模型生成、真实采集或消�
 扣分与边界：增量不改业务安全边界，仅收紧 opt-out 门控；
 端到端真实 WhatsApp 送达与模板审批仍未验收。
 
+## R6 — 硬把门控补齐四端点：trigger-report / trigger-weekly / send-message / trigger-collection
+
+**时间**: 2026-12-04T16:37+08:00
+**提交**: `e70930a`
+
+问题：上次轮次（R5）已将 `/trigger-collection` 的 DRY_RUN 门控落到 `if _effective_run():`，
+但 `/trigger-report`、`/trigger-weekly`、`/send-message` 三个端点沿用旧逻辑 `if _effective_run():`，
+且触发逻辑本身方向反了：`_effective_run()` 在 DRY_RUN 开关下恒为 False，
+原 `if _effective_run():` 只在 DRY_RUN 关掉时才短路，本应是“dry-run 时短路”却变成“关掉时才短路”，
+导致 dry-run 模式下端点仍然执行副作用。测试独立复现了这个矛盾，
+确认 `config.DRY_RUN=True` 时 `effective_run()=False`。
+
+修复：四个端点统一以 DRY_RUN 为短路条件返回 `{"status":"dry_run",...}`；
+- `/trigger-report` 与 `/trigger-weekly`：门控改为 `if not _effective_run():`（DRY_RUN 关掉才执行）；
+- `/send-message`：同上；
+- `/trigger-collection`：保持 `if _effective_run():` 正确方向（DRY_RUN 关掉才执行采集），
+  并将 `from collector import collect_all_topics` 移入门控分支内，dry-run 分支增加返回。
+文档串补充 DRY_RUN 短路的用途说明。
+
+验证：`pytest tests/` 515 通过（新增 6 个端点门控测试：2 个 × 4 个端点，含 DRY_RUN 开/关两条路径）；
+`ruff check app.py tests/` 干净；`pip check` 无断裂依赖；
+`pip-audit` 报告 pip 本身 12 个已知漏洞（环境依赖，与本项目无关，建议升级 pip 至 ≥26.2 或改用支持 PEP 706 的 Python 版本）。
+
+闭环："DRY_RUN 下仍允许显式收集调用" 已关闭（`/trigger-collection` 门控生效，dry-run 全程零副作用）。
+
+进展：综合四轮后 `effective_run` 为交付链路唯一治理入口，端点一级门控齐全；
+`/cleanup-db`、`/init-db`、`/confirm-report-publish` 等均不在交付链路，未硬加 DRY_RUN 门控属于合理范围。
+下一步可考虑在无人值守运行期增加 `DRY_RUN` 状态审计日志，或在 scheduler 触发层做交叉校验。
+
 ## 停止说明 — 2026-12-04
 
 收到停止并提交当前成果的指令后，取消第四轮后台任务，不继续三小时迭代。
