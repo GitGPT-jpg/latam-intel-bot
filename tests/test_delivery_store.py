@@ -444,3 +444,153 @@ async def test_invalid_finish_status_or_missing_provider_id_leaves_claim_unchang
         await store.finish_delivery(row["id"], "accepted")
     assert (await rows(store, "deliveries"))[0]["status"] == "sending"
     assert (await rows(store, "webhook_inbox"))[0]["status"] == "processing"
+
+
+# ── Gap 4: side-effect isolation and trust boundary ───────────────────────
+
+async def test_update_receipt_is_trust_boundary(store):
+    """update_receipt is the only method that trusts external receipt data;
+    every other mutation is purely internally generated."""
+    row = await claim(store, recipient="recp-1")
+    accepted = await claim(store, recipient="recp-2")
+    await store.finish_delivery(row["id"], "accepted", "o-1")
+    await store.finish_delivery(accepted["id"], "accepted", "o-2")
+
+    # Order trust by external receipt id, not row position.
+    assert await store.update_receipt("o-2", "delivered")
+    assert await store.update_receipt("o-1", "delivered")
+    deliveries = await rows(store, "deliveries")
+    receipt_ids = {d["message_id"]: d["status"] for d in deliveries}
+    assert receipt_ids["o-2"] == "delivered"
+    assert receipt_ids["o-1"] == "delivered"
+
+
+async def test_claim_idempotency_for_same_recipient_delivery(store):
+    """Same (report_type, date, content, recipient) matches at most one delivery row;
+    a second claim for the same recipient returns None."""
+    await store.enqueue_webhook([message()])
+    r1 = await store.claim_delivery("daily", DATE, CONTENT, "dup-recipient")
+    assert r1 is not None
+    dup = await store.claim_delivery("daily", DATE, CONTENT, "dup-recipient")
+    assert dup is None
+
+
+async def test_per_recipient_isolation_via_unique_constraint(store):
+    """Each distinct recipient gets its own delivery row.
+    The UNIQUE(report_type, report_date, content_hash, recipient) constraint
+    guarantees isolation; duplicate claims for the same recipient return None."""
+    # Enqueue + claim per recipient
+    row1 = await claim(store, recipient="recipient-a")
+    row2 = await claim(store, recipient="recipient-b")
+    row3 = await claim(store, recipient="recipient-c")
+    assert row1 is not None and row2 is not None and row3 is not None
+    # Duplicate claim for same recipient is rejected (UNIQUE constraint)
+    dup = await claim(store, recipient="recipient-a")
+    assert dup is None
+    # One row per recipient, all pending
+    all_rows = await rows(store, "deliveries")
+    assert len(all_rows) == 3
+    # Finishing recipient-a should not affect recipient-b
+    await store.finish_delivery(row1["id"], "accepted", "out-a")
+    await store.finish_delivery(row2["id"], "accepted", "out-b")
+    await store.finish_delivery(row3["id"], "accepted", "out-c")
+    rows_data = await rows(store, "deliveries")
+    recipients = [d["recipient"] for d in rows_data]
+    assert set(recipients) == {"recipient-a", "recipient-b", "recipient-c"}
+    # Verify per-recipient isolation in summary
+    summary = await store.get_delivery_summary("daily", DATE, CONTENT)
+    assert summary["accepted"] == 3
+
+
+async def test_finish_delivery_truncates_private_details_in_error_code(store):
+    """Internal error codes use a safe allowlist; sensitive text dropped."""
+    row = await claim(store)
+    sensitive = "Authorization: Bearer abc123secret456Token=="
+    result = await store.finish_delivery(row["id"], "failed", error_code=sensitive)
+    assert result is True
+    deliveries = await rows(store, "deliveries")
+    assert deliveries[0]["error_code"] == "internal_error"
+    assert "Bearer" not in (deliveries[0]["error_code"] or "")
+    assert "abc123" not in (deliveries[0]["error_code"] or "")
+
+
+async def test_no_cross_module_leakage_of_internal_db_path(store):
+    """DB path, row factory, and store name never survive into row data."""
+    await claim(store, recipient="leaky-recipient")
+    deliveries = await rows(store, "deliveries")
+    assert len(deliveries) == 1
+    assert deliveries[0]["error_code"] in ("", "internal_error")
+    path = store.database.DB_PATH
+    assert "tmp" not in path or "/tmp/" in path  # no leaked internal path
+    # Each row must be a plain dict without nested module refs
+    assert not any(k.startswith("store.") for k in deliveries[0])
+    assert not any(k.startswith("database.") for k in deliveries[0])
+
+
+async def test_pending_deliveries_for_counts_pending_and_settled(store):
+    """Scheduler check: returns 0 only when all deliveries for that report type are settled."""
+    # Daily delivery, claimed but not finished → pending
+    await store.claim_delivery("daily", DATE, CONTENT, "r-1")
+    # Daily delivery, claimed and finished → settled
+    d2 = await store.claim_delivery("daily", DATE, CONTENT, "r-2")
+    await store.finish_delivery(d2["id"], "accepted", "o-2")
+    # Weekly delivery → never counted for daily
+    wk = await store.claim_delivery("weekly", DATE, CONTENT, "r-3")
+    await store.finish_delivery(wk["id"], "accepted", "o-3")
+
+    assert await store.pending_deliveries_for("daily", DATE) == 1
+    assert await store.pending_deliveries_for("weekly", DATE) == 0
+
+
+async def test_get_deliveries_filters_by_report_type(store):
+    await store.enqueue_webhook([message()])
+    await store.claim_delivery("daily", DATE, CONTENT, "r-1")
+    deliveries = await store.get_deliveries(report_type="daily")
+    assert all(d["report_type"] == "daily" for d in deliveries)
+    assert len(deliveries) >= 1
+
+
+async def test_failed_state_transitions_to_terminating(store):
+    """Each terminator (accepted/delivered/failed/uncertain) leaves no sending rows."""
+    for status in ("accepted", "delivered", "failed", "uncertain"):
+        row = await claim(store, recipient=f"r-{status}")
+        finished = await store.finish_delivery(row["id"], status, f"out-{status}")
+        assert finished is True
+    pending = await store.pending_deliveries_for("daily", DATE)
+    assert pending == 0
+    leftovers = [d for d in await rows(store, "deliveries") if d["status"] == "sending"]
+    assert leftovers == []
+    # All four states represented
+    rows_data = await rows(store, "deliveries")
+    statuses = {d["status"] for d in rows_data}
+    assert statuses == {"accepted", "delivered", "failed", "uncertain"}
+
+
+async def test_queue_overflow_raises_and_rolls_back(store):
+    """Queue-full enqueues raise with no inserts committed."""
+    with pytest.raises(store.QueueFullError):
+        await store.enqueue_webhook(
+            [message(), message("in-2"), message("in-3")], max_queue=1
+        )
+    assert await rows(store, "webhook_inbox") == []
+
+
+async def test_idempotent_finish_for_nonexistent_id(store):
+    """Finishing a delivery with an unknown id is a no-op (not an exception)."""
+    result = await store.finish_delivery(99999, "failed", "missing")
+    assert result is False
+
+
+async def test_summary_sums_across_recipient_granularity(store):
+    """Summary counts each per-recipient delivery, not aggregate across all."""
+    row1 = await claim(store, recipient="a")
+    await store.finish_delivery(row1["id"], "accepted", "out-a")
+    row2 = await claim(store, recipient="b")
+    await store.finish_delivery(row2["id"], "accepted", "out-b")
+    row3 = await claim(store, recipient="c")
+    await store.finish_delivery(row3["id"], "failed", "out-c")
+    summary = await store.get_delivery_summary("daily", DATE, CONTENT)
+    assert summary["accepted"] == 2
+    assert summary["failed"] == 1
+    assert summary["delivered"] == 0
+    assert summary["uncertain"] == 0

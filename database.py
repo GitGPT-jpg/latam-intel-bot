@@ -217,15 +217,6 @@ async def get_latest_daily_report() -> dict | None:
     return dict(row) if row else None
 
 
-async def mark_report_sent(report_date: str):
-    """标记日报已发送"""
-    async with _connect() as db:
-        await db.execute(
-            "UPDATE daily_reports SET sent = 1 WHERE report_date = ?", (report_date,)
-        )
-        await db.commit()
-
-
 async def get_recent_daily_reports(
     days: int = 7, end_date: date | str | None = None
 ) -> list[dict]:
@@ -270,15 +261,6 @@ async def save_weekly_report(week_start: str, week_end: str, content: str):
                    content = excluded.content,
                    created_at = excluded.created_at""",
             (week_start, week_end, content, now),
-        )
-        await db.commit()
-
-
-async def mark_weekly_report_sent(week_start: str):
-    """标记周报已发送"""
-    async with _connect() as db:
-        await db.execute(
-            "UPDATE weekly_reports SET sent = 1 WHERE week_start = ?", (week_start,)
         )
         await db.commit()
 

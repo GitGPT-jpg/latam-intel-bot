@@ -12,6 +12,7 @@ from database import (
     save_conversation,
     get_conversation_history,
 )
+from delivery_store import claim_delivery, finish_delivery
 from prompts import CHAT_SYSTEM_TEMPLATE, CHAT_USER_PREFIX
 
 logger = logging.getLogger(__name__)
@@ -29,14 +30,16 @@ def get_llm_client():
 WHATSAPP_API_URL = f"https://graph.facebook.com/v25.0/{config.WHATSAPP_PHONE_NUMBER_ID}/messages"
 
 
-async def send_text_message(to_phone: str, text: str) -> bool:
-    """发送文本消息到指定 WhatsApp 号码"""
+async def send_text_message(to_phone: str, text: str) -> tuple[bool, str]:
+    """发送文本消息到指定 WhatsApp 号码。返回 (success, message_id)。
+    message_id 为 WhatsApp 返回的消息ID，仅在成功时非空。
+    """
     if config.DRY_RUN:
         logger.info("Dry run: text delivery skipped (%d characters)", len(text))
-        return False
+        return False, ""
     if not config.WHATSAPP_ACCESS_TOKEN or not config.WHATSAPP_PHONE_NUMBER_ID:
         logger.warning("WhatsApp is not configured")
-        return False
+        return False, ""
     headers = {
         "Authorization": f"Bearer {config.WHATSAPP_ACCESS_TOKEN}",
         "Content-Type": "application/json",
@@ -56,7 +59,7 @@ async def send_text_message(to_phone: str, text: str) -> bool:
                 msg_id = data.get("messages", [{}])[0].get("id", "")
                 status = data.get("messages", [{}])[0].get("message_status", "queued")
                 logger.info("Message sent to %s | id=%s status=%s", to_phone, msg_id, status)
-                return True
+                return True, msg_id
             else:
                 err = data.get("error", {})
                 logger.error(
@@ -66,10 +69,10 @@ async def send_text_message(to_phone: str, text: str) -> bool:
                     err.get("code"),
                     err.get("message", resp.text),
                 )
-                return False
+                return False, ""
         except Exception as e:
             logger.error("Failed to send WhatsApp message to %s: %s", to_phone, e)
-            return False
+            return False, ""
 
 
 async def send_template_message(
@@ -77,18 +80,20 @@ async def send_template_message(
     template_name: str = "hello_world",
     lang: str = "en_US",
     parameters: list[dict] | None = None,
-) -> bool:
+) -> tuple[bool, str]:
     """发送模板消息（用于主动发起会话，绕过24小时窗口限制）。
+
+    返回 (success, message_id)，message_id 为 WhatsApp 返回的消息ID，仅在成功时非空。
 
     parameters 格式（POSITIONAL 模板变量）：
     [{"type": "text", "text": "值1"}, {"type": "text", "text": "值2"}]
     """
     if config.DRY_RUN:
         logger.info("Dry run: template delivery skipped")
-        return False
+        return False, ""
     if not config.WHATSAPP_ACCESS_TOKEN or not config.WHATSAPP_PHONE_NUMBER_ID:
         logger.warning("WhatsApp is not configured")
-        return False
+        return False, ""
     headers = {
         "Authorization": f"Bearer {config.WHATSAPP_ACCESS_TOKEN}",
         "Content-Type": "application/json",
@@ -112,7 +117,7 @@ async def send_template_message(
             if resp.status_code == 200:
                 msg_id = data.get("messages", [{}])[0].get("id", "")
                 logger.info("Template '%s' sent to %s | id=%s", template_name, to_phone, msg_id)
-                return True
+                return True, msg_id
             else:
                 err = data.get("error", {})
                 logger.error(
@@ -122,10 +127,10 @@ async def send_template_message(
                     err.get("code"),
                     err.get("message", resp.text),
                 )
-                return False
+                return False, ""
         except Exception as e:
             logger.error("Failed to send template to %s: %s", to_phone, e)
-            return False
+            return False, ""
 
 
 def _clean_for_template(text: str) -> str:
@@ -184,6 +189,40 @@ def _extract_report_summary(report_content: str, max_length: int = 700) -> str:
     return text
 
 
+async def _track_send(
+    report_type: str,
+    report_date: str,
+    content: str,
+    recipient: str,
+    send_func,
+    *send_args,
+    **send_kwargs,
+) -> tuple[bool, str, dict | None]:
+    """Wrap a send function with claim/finish delivery tracking.
+
+    Acquires a delivery claim for (report_type, report_date, content, recipient),
+    invokes send_func, then completes the delivery with accepted (success) or
+    failed (failure). Returns (send_success, message_id, delivery_record).
+    """
+    claimed = await claim_delivery(report_type, report_date, content, recipient)
+    if claimed is None:
+        logger.warning(
+            "Delivery claimed not found for %s/%s/%s, skipping", report_type, report_date, recipient
+        )
+        return False, "", None
+    send_success, msg_id = await send_func(*send_args, **send_kwargs)
+    if send_success:
+        await finish_delivery(
+            claimed["id"], status="accepted", message_id=msg_id, attempt=claimed["attempts"]
+        )
+        return True, msg_id, {"claimed": claimed, "status": "accepted"}
+    else:
+        await finish_delivery(
+            claimed["id"], status="failed", error_code="send_failed", attempt=claimed["attempts"]
+        )
+        return False, "", {"claimed": claimed, "status": "failed"}
+
+
 async def send_report_to_all(report_content: str, report_type: str = "日报") -> dict:
     """向所有目标号码推送日报，使用已审批的 latam_daily_brief 模板。
 
@@ -205,18 +244,24 @@ async def send_report_to_all(report_content: str, report_type: str = "日报") -
         {"type": "text", "text": summary},
     ]
 
-    results = {"success": 0, "failed": 0}
+    results = {"success": 0, "failed": 0, "per_recipient": []}
     for phone in config.TARGET_PHONE_NUMBERS:
-        ok = await send_template_message(
-            phone,
+        ok, _, _ = await _track_send(
+            report_type=report_type,
+            report_date=today,
+            content=report_content,
+            recipient=phone,
+            send_func=send_template_message,
             template_name="latam_daily_brief",
             lang="zh_CN",
             parameters=parameters,
         )
         if ok:
             results["success"] += 1
+            results["per_recipient"].append({"phone": phone, "status": "accepted"})
         else:
             results["failed"] += 1
+            results["per_recipient"].append({"phone": phone, "status": "failed"})
 
     logger.info("Daily brief sent: %s success, %s failed", results["success"], results["failed"])
     return results

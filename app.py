@@ -4,9 +4,10 @@ FastAPI 主入口 - WhatsApp Webhook 处理
 
 import logging
 import asyncio
+import uuid
 import hmac
 import json
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import date
 from pathlib import Path
 from fastapi import APIRouter, Depends, FastAPI, Request, HTTPException, Query
@@ -14,6 +15,14 @@ from fastapi.responses import FileResponse, PlainTextResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from config import config
 from database import init_db
+from delivery_store import (
+    init_delivery_store,
+    enqueue_webhook,
+    pending_webhooks,
+    claim_webhook,
+    finish_webhook,
+    QueueFullError,
+)
 from whatsapp_bot import handle_incoming_message, send_text_message
 from scheduler import start_scheduler, stop_scheduler
 from security import require_admin, verify_webhook_signature
@@ -24,20 +33,39 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger(__name__)
-webhook_tasks: set[asyncio.Task] = set()
+_WEBHOOK_WORKER_TASK: asyncio.Task | None = None
+_WEBHOOK_POLL_INTERVAL = 2.0
+_WEBHOOK_PROCESSING_TIMEOUT = 30.0
 
 
-async def _process_message(phone: str, text: str):
+async def _webhook_worker_loop():
+    """Drain the durable webhook_inbox queue: claim → process → finish.
+
+    Polls pending items every few seconds, promoting each to 'processing',
+    running handle_incoming_message, then marking it completed or failed.
+    Worker cancellations propagate immediately so lifespan shutdown is clean.
+    """
     try:
-        await handle_incoming_message(phone, text)
-    except Exception:
-        logger.error("Webhook message processing failed")
-
-
-def _queue_message(phone: str, text: str):
-    task = asyncio.create_task(_process_message(phone, text))
-    webhook_tasks.add(task)
-    task.add_done_callback(webhook_tasks.discard)
+        while True:
+            batch = await pending_webhooks(limit=config.WEBHOOK_MAX_TASKS)
+            for item in batch:
+                msg_id = item["message_id"]
+                if not await claim_webhook(msg_id):
+                    continue
+                try:
+                    await asyncio.wait_for(
+                        handle_incoming_message(item["phone"], item["text"]),
+                        timeout=_WEBHOOK_PROCESSING_TIMEOUT,
+                    )
+                    await finish_webhook(msg_id, status="completed")
+                except asyncio.TimeoutError:
+                    await finish_webhook(msg_id, status="failed", error_code="timeout")
+                except Exception:
+                    logger.exception("Webhook processing failed for %s", msg_id)
+                    await finish_webhook(msg_id, status="failed", error_code="processing_error")
+            await asyncio.sleep(_WEBHOOK_POLL_INTERVAL)
+    except asyncio.CancelledError:
+        raise
 
 
 @asynccontextmanager
@@ -46,21 +74,23 @@ async def lifespan(app: FastAPI):
     logger.info("Starting Latam Intel Bot...")
     await init_db()
     await init_report_store()
+    await init_delivery_store()
     if config.SCHEDULER_ENABLED:
         start_scheduler()
     logger.info(
         "Bot ready; scheduler_enabled=%s dry_run=%s", config.SCHEDULER_ENABLED, config.DRY_RUN
     )
+    _WEBHOOK_WORKER_TASK = asyncio.create_task(_webhook_worker_loop())
+    logger.info("webhook worker started")
     try:
         yield
     finally:
         logger.info("Shutting down...")
         stop_scheduler()
-        pending = list(webhook_tasks)
-        for task in pending:
-            task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
+        if _WEBHOOK_WORKER_TASK is not None:
+            _WEBHOOK_WORKER_TASK.cancel()
+            with suppress(asyncio.CancelledError):
+                await _WEBHOOK_WORKER_TASK
 
 
 app = FastAPI(
@@ -180,10 +210,13 @@ async def receive_webhook(request: Request):
                         messages.append((phone, text[:4000]))
     except (AttributeError, TypeError):
         raise HTTPException(400, "Invalid webhook structure.")
-    if len(webhook_tasks) + len(messages) > config.WEBHOOK_MAX_TASKS:
+    try:
+        for phone, text in messages:
+            await enqueue_webhook(
+                [{"id": uuid.uuid4().hex, "phone": phone, "text": text[:4000]}]
+            )
+    except QueueFullError:
         raise HTTPException(503, "Webhook processing capacity reached.")
-    for phone, text in messages:
-        _queue_message(phone, text)
 
     # Meta 要求立即返回 200
     return JSONResponse({"status": "ok"})
@@ -205,7 +238,7 @@ async def trigger_daily_report():
     """手动触发日报生成（调试用）"""
     from report_generator import generate_daily_report
     from whatsapp_bot import send_report_to_all
-    from database import mark_report_sent
+    from delivery_store import pending_deliveries_for
     import pytz
     from datetime import datetime
 
@@ -214,9 +247,10 @@ async def trigger_daily_report():
         report_date = datetime.now(tz).strftime("%Y-%m-%d")
         report_content = await generate_daily_report(report_date)
         results = await send_report_to_all(report_content, "日报")
-        if results.get("success", 0) > 0 and results.get("failed", 0) == 0:
-            await mark_report_sent(report_date)
-        return {"status": "ok", "date": report_date, "sent": results}
+        pending = await pending_deliveries_for("日报", report_date)
+        if pending == 0:
+            logger.info("手动日报 %s delivered to all recipients", report_date)
+        return {"status": "ok", "date": report_date, "pending": pending, "sent": results}
     except Exception as e:
         logger.error("Manual report trigger failed: %s", e)
         raise HTTPException(status_code=500, detail="Report generation failed.")
@@ -276,6 +310,14 @@ async def db_stats():
     from database import get_news_stats
 
     return await get_news_stats()
+
+
+@admin.get("/deliveries")
+async def list_deliveries(limit: int = Query(50, ge=1, le=500)):
+    """List recent delivery records with status."""
+    from delivery_store import get_deliveries
+
+    return await get_deliveries(limit=limit)
 
 
 @admin.post("/send-message")

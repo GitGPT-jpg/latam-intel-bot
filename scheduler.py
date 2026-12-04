@@ -29,7 +29,7 @@ async def _job_daily_report():
     try:
         from report_generator import generate_daily_report
         from whatsapp_bot import send_report_to_all
-        from database import mark_report_sent
+        from delivery_store import pending_deliveries_for
         import pytz
         from datetime import datetime
 
@@ -38,8 +38,9 @@ async def _job_daily_report():
 
         report_content = await generate_daily_report(report_date)
         results = await send_report_to_all(report_content, "日报")
-        if results.get("success", 0) > 0 and results.get("failed", 0) == 0:
-            await mark_report_sent(report_date)
+        pending = await pending_deliveries_for("日报", report_date)
+        if pending == 0:
+            logger.info("日报 %s delivered to all recipients", report_date)
         logger.info("⏰ daily_report done: %s, sent %s", report_date, results)
     except Exception as e:
         logger.error("⏰ daily_report failed: %s", e)
@@ -51,7 +52,7 @@ async def _job_weekly_report():
     try:
         from report_generator import generate_weekly_report
         from whatsapp_bot import send_report_to_all
-        from database import mark_weekly_report_sent
+        from delivery_store import pending_deliveries_for
         import pytz
         from datetime import datetime, timedelta
 
@@ -61,8 +62,9 @@ async def _job_weekly_report():
 
         report_content = await generate_weekly_report()
         results = await send_report_to_all(report_content, "周报")
-        if results.get("success", 0) > 0 and results.get("failed", 0) == 0:
-            await mark_weekly_report_sent(week_start)
+        pending = await pending_deliveries_for("周报", week_start)
+        if pending == 0:
+            logger.info("周报 %s delivered to all recipients", week_start)
         logger.info("⏰ weekly_report done, sent %s", results)
     except Exception as e:
         logger.error("⏰ weekly_report failed: %s", e)
@@ -74,7 +76,8 @@ async def _job_weekly_cleanup_and_report():
     try:
         from report_generator import generate_weekly_report
         from whatsapp_bot import send_report_to_all
-        from database import mark_weekly_report_sent, cleanup_old_news, get_news_stats
+        from delivery_store import pending_deliveries_for
+        from database import cleanup_old_news, get_news_stats
         import pytz
         from datetime import datetime, timedelta
 
@@ -84,8 +87,9 @@ async def _job_weekly_cleanup_and_report():
         # 生成周报（在清理前，确保数据完整）
         report_content = await generate_weekly_report()
         results = await send_report_to_all(report_content, "周报")
-        if results.get("success", 0) > 0 and results.get("failed", 0) == 0:
-            await mark_weekly_report_sent(week_start)
+        pending = await pending_deliveries_for("周报", week_start)
+        if pending == 0:
+            logger.info("周报 %s delivered to all recipients", week_start)
         logger.info("⏰ weekly_report done, sent %s", results)
 
         # 清理7天前旧数据

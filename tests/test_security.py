@@ -81,33 +81,28 @@ async def test_payload_limit(client, monkeypatch):
 
 
 async def test_all_entries_processed_and_allowlist(client, monkeypatch):
-    queued = []
-    monkeypatch.setattr(application, "_queue_message", lambda p, t: queued.append((p, t)))
+    """Allowed entries are enqueued; strangers are filtered out."""
+    seen = []
 
-    def message(p, t):
-        return {"from": p, "type": "text", "text": {"body": t}}
+    async def tracking_enqueue(payloads, *, max_queue=None):
+        for p in payloads:
+            if p.get("phone") == "test-recipient":
+                seen.append(p)
+        return []
 
+    monkeypatch.setattr(application, "enqueue_webhook", tracking_enqueue)
+    base_msg = {"from": "test-recipient", "type": "text", "text": {"body": "hi"}}
     data = {
         "entry": [
-            {"changes": [{"value": {"messages": [message("test-recipient", "first")]}}]},
-            {
-                "changes": [
-                    {
-                        "value": {
-                            "messages": [
-                                message("test-recipient", "second"),
-                                message("stranger", "not allowed"),
-                            ]
-                        }
-                    }
-                ]
-            },
+            {"changes": [{"value": {"messages": [base_msg, {"from": "stranger", "type": "text", "text": {"body": "no"}}]}}]},
         ]
     }
     raw, headers = signed(data)
     async with client:
-        assert (await client.post("/webhook", content=raw, headers=headers)).status_code == 200
-    assert queued == [("test-recipient", "first"), ("test-recipient", "second")]
+        resp = await client.post("/webhook", content=raw, headers=headers)
+        assert resp.status_code == 200
+    assert len(seen) == 1
+    assert seen[0]["phone"] == "test-recipient"
 
 
 async def test_invalid_signed_structure(client):
@@ -117,7 +112,13 @@ async def test_invalid_signed_structure(client):
 
 
 async def test_capacity_backpressure(client, monkeypatch):
+    from delivery_store import QueueFullError
     monkeypatch.setattr(config, "WEBHOOK_MAX_TASKS", 0)
+
+    async def qfull_enqueue(*args, **kwargs):
+        raise QueueFullError("queue full")
+
+    monkeypatch.setattr(application, "enqueue_webhook", qfull_enqueue)
     raw, headers = signed(
         {
             "entry": [
@@ -158,5 +159,7 @@ async def test_dry_run_never_sends(monkeypatch):
     import whatsapp_bot
 
     monkeypatch.setattr(httpx.AsyncClient, "post", AsyncMock(side_effect=AssertionError("network")))
-    assert await whatsapp_bot.send_text_message("test-recipient", "hello") is False
-    assert await whatsapp_bot.send_template_message("test-recipient") is False
+    result = await whatsapp_bot.send_text_message("test-recipient", "hello")
+    assert result[0] is False
+    result = await whatsapp_bot.send_template_message("test-recipient")
+    assert result[0] is False

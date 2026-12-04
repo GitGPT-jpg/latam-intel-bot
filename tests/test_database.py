@@ -214,19 +214,15 @@ async def test_report_end_date_rejects_invalid_input(database):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("sent", [False, True])
-async def test_daily_upsert_preserves_id_and_sent(database, sent, monkeypatch):
+async def test_daily_upsert_preserves_id(database, monkeypatch):
     report_date = "2026-06-10"
     await database.save_daily_report(report_date, "Old", "Old summary", "low")
     old = await database.get_daily_report(report_date)
-    assert old["sent"] == 0
-    if sent:
-        await database.mark_report_sent(report_date)
+    assert old["id"] is not None
     monkeypatch.setattr(database, "_utc_now", lambda: NOW + timedelta(minutes=1))
     await database.save_daily_report(report_date, "New", "New summary", "high")
     current = await database.get_daily_report(report_date)
     assert current["id"] == old["id"]
-    assert current["sent"] == int(sent)
     assert current["content"] == "New"
     assert current["summary"] == "New summary"
     assert current["risk_level"] == "high"
@@ -236,19 +232,36 @@ async def test_daily_upsert_preserves_id_and_sent(database, sent, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("sent", [False, True])
-async def test_weekly_upsert_preserves_id_and_sent(database, sent, monkeypatch):
+async def test_daily_upsert_distinguishes_concurrent_dates(database):
+    for day in ("2026-06-10", "2026-06-11"):
+        await database.save_daily_report(day, "c", "s", "low")
+    assert len(await rows(database, "daily_reports")) == 2
+
+
+@pytest.mark.asyncio
+async def test_daily_upsert_preserves_id_and_content(database, monkeypatch):
+    report_date = "2026-06-10"
+    await database.save_daily_report(report_date, "Old", "Old summary", "low")
+    old = await database.get_daily_report(report_date)
+    assert old["id"] is not None
+    monkeypatch.setattr(database, "_utc_now", lambda: NOW + timedelta(minutes=1))
+    await database.save_daily_report(report_date, "New", "New summary", "high")
+    current = await database.get_daily_report(report_date)
+    assert current["id"] == old["id"]
+    assert current["content"] == "New"
+    assert current["summary"] == "New summary"
+
+
+@pytest.mark.asyncio
+async def test_weekly_upsert_preserves_id_and_content(database, monkeypatch):
     await database.save_weekly_report("2026-06-04", "2026-06-09", "Old")
     old = (await rows(database, "weekly_reports"))[0]
-    assert old["sent"] == 0
-    if sent:
-        await database.mark_weekly_report_sent("2026-06-04")
+    assert old["id"] is not None
     monkeypatch.setattr(database, "_utc_now", lambda: NOW + timedelta(minutes=1))
     await database.save_weekly_report("2026-06-04", "2026-06-10", "New")
     stored = await rows(database, "weekly_reports")
     assert len(stored) == 1
     assert stored[0]["id"] == old["id"]
-    assert stored[0]["sent"] == int(sent)
     assert stored[0]["content"] == "New"
     assert stored[0]["week_end"] == "2026-06-10"
     assert stored[0]["created_at"] != old["created_at"]

@@ -211,6 +211,33 @@ async def pending_webhooks(
             return [dict(row) for row in await cursor.fetchall()]
 
 
+async def pending_count() -> int:
+    """Count durable work awaiting processing; drives the worker poll loop."""
+    async with _connect() as db:
+        async with db.execute(
+            """SELECT COUNT(*) FROM webhook_inbox
+               WHERE status IN ('pending', 'processing')
+                  OR (status = 'failed' AND error_code != 'uncertain')"""
+        ) as cursor:
+            return (await cursor.fetchone())[0]
+
+
+async def pending_deliveries_for(report_type: str, report_date: str) -> int:
+    """Count pending/sending delivery records for a specific report type + date.
+
+    Used by the scheduler to decide whether a report send has fully completed
+    across all recipients (no pending or sending entries remain).
+    """
+    async with _connect() as db:
+        async with db.execute(
+            """SELECT COUNT(*) FROM deliveries
+               WHERE report_type = ? AND date = ?
+                  AND status IN ('pending', 'sending')""",
+            (report_type, report_date),
+        ) as cursor:
+            return (await cursor.fetchone())[0]
+
+
 async def claim_delivery(
     report_type: str, report_date: str, content: str, recipient: str,
     *, max_attempts: int = MAX_ATTEMPTS,
@@ -310,6 +337,33 @@ async def get_delivery_summary(
                 if row["status"] in counts:
                     counts[row["status"]] = row["count"]
     return counts
+
+
+async def get_deliveries(
+    report_type: str, report_date: str | None = None
+) -> list[dict]:
+    """All delivery rows for a given report type/date, ordered by id.
+
+    Useful for admin endpoints that need per-recipient status inspection.
+    If report_date is omitted, returns all deliveries for that report type
+    across dates.
+    """
+    _require_string(report_type)
+    params: list = [report_type]
+    where = "report_type = ?"
+    if report_date is not None:
+        _require_string(report_date)
+        where += " AND date = ?"
+        params.append(report_date)
+    async with _connect() as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            f"""SELECT * FROM deliveries
+                WHERE {where}
+                ORDER BY id""",
+            params,
+        ) as cursor:
+            return [dict(row) for row in await cursor.fetchall()]
 
 
 async def update_receipt(message_id: str, status: str) -> bool:

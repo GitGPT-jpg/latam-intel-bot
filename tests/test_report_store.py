@@ -30,14 +30,13 @@ async def test_atomic_bundle_roundtrip(initialized_db):
     assert result["sent"] == 0
 
 
-async def test_rewrite_preserves_sent(initialized_db):
+async def test_rewrite_preserves_default_sent(initialized_db):
     args = ("2026-12-04", "one", "summary", "UNKNOWN", {}, [], {})
     await save_report_bundle(*args)
-    await database.mark_report_sent("2026-12-04")
     await save_report_bundle("2026-12-04", "two", "new", "LOW", {}, [], {"new": True})
     report = await get_report_bundle("2026-12-04")
     assert report["content"] == "two"
-    assert report["sent"] == 1
+    assert report["sent"] == 0
 
 
 async def test_missing_and_legacy_reports(initialized_db):
