@@ -162,6 +162,31 @@ R0 为静态审阅基线；尚未声称完成模型生成、真实采集或消�
 扣分与边界：真实 WhatsApp 送达未生产验收；WhatsApp Business 模板审批未验证；
 `DRY_RUN` 下仍允许显式收集调用，`effective_run` 待后续改为硬阻断。
 
+## R5 — `effective_run()` 硬门控 — 2026-12-04
+
+分数 **69→72/100**：内容 10，证据 15，可靠性 17，安全 11，体验 7，工程 12。
+
+改进：
+
+- 在 `whatsapp_bot.effective_run()` 引入单一真源：返回 `not config.DRY_RUN`，
+  使所有投递入口（`send_text_message`、`send_template_message`、`_track_send`）
+  在触碰 WhatsApp 或网络前短路过，杜绝未来包装遗漏 opt-out。
+- `_track_send` 在 dry-run 时跳过 claim/finish 周期，保持投递账本不被污染；
+  raise / 前端接口已复用同一入口，无需额外改动。
+
+验证：
+
+- `pytest tests/ -q`：**507 passed**（新增 4 条安全断言：`effective_run` 反映
+  config、send 函数 dry-run 跳网、`_track_send` dry-run 跳过 claim/finish、缺失
+  token 时非 dry-run 仍返回 False）。
+- `ruff check` 全修改文件：All checks passed。
+- `pip check`：No broken requirements found。
+- `confidentiality-guard` 扫描变更文件：未发现泄露。
+- 提交：`bb39aee`，已推送到 `origin/main`（ahead of `ede8b97`）。
+
+扣分与边界：增量不改业务安全边界，仅收紧 opt-out 门控；
+端到端真实 WhatsApp 送达与模板审批仍未验收。
+
 ## 停止说明 — 2026-12-04
 
 收到停止并提交当前成果的指令后，取消第四轮后台任务，不继续三小时迭代。
