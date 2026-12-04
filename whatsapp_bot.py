@@ -292,6 +292,9 @@ async def handle_incoming_message(phone: str, user_message: str):
     特殊关键词（日报/发送/hi 等）直接推送最新日报全文，
     其他消息走 LLM 智能问答。
     """
+    if not effective_run():
+        logger.info("Dry run: incoming message from %s skipped (DRY_RUN)", phone)
+        return
     logger.info("Incoming from %s: %s", phone, user_message[:50])
 
     # 保存用户消息
