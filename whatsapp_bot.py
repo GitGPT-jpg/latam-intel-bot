@@ -364,6 +364,7 @@ async def handle_incoming_message(phone: str, user_message: str):
 
     await save_conversation(phone, "assistant", reply)
     await send_text_message(phone, reply)
+    return reply
 
 
 def _split_message(text: str, max_length: int = 4000) -> list[str]:
