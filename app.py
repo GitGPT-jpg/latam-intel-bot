@@ -24,6 +24,7 @@ from delivery_store import (
     QueueFullError,
 )
 from whatsapp_bot import handle_incoming_message, send_text_message
+from whatsapp_bot import effective_run as _effective_run
 from scheduler import start_scheduler, stop_scheduler
 from security import require_admin, verify_webhook_signature
 from report_store import get_report_bundle, init_report_store, list_reports
@@ -235,7 +236,13 @@ async def health_check():
 
 @admin.post("/trigger-report")
 async def trigger_daily_report():
-    """手动触发日报生成（调试用）"""
+    """手动触发日报生成（调试用）
+
+    DRY_RUN 启用时立即短路，避免在调试期无谓地生成报告或调用 WhatsApp 发送。
+    """
+    if not _effective_run():
+        logger.info("Dry run: manual daily report trigger skipped")
+        return {"status": "dry_run", "notes": "manual report trigger disabled while DRY_RUN is active"}
     from report_generator import generate_daily_report
     from whatsapp_bot import send_report_to_all
     from delivery_store import pending_deliveries_for
@@ -258,7 +265,13 @@ async def trigger_daily_report():
 
 @admin.post("/trigger-weekly")
 async def trigger_weekly_report():
-    """手动触发周报生成（调试用）"""
+    """手动触发周报生成（调试用）
+
+    DRY_RUN 启用时立即短路，避免在调试期无谓地生成报告或调用 WhatsApp 发送。
+    """
+    if not _effective_run():
+        logger.info("Dry run: manual weekly report trigger skipped")
+        return {"status": "dry_run", "notes": "manual report trigger disabled while DRY_RUN is active"}
     from report_generator import generate_weekly_report
     from whatsapp_bot import send_report_to_all
     import pytz
@@ -278,15 +291,21 @@ async def trigger_weekly_report():
 
 @admin.post("/trigger-collection")
 async def trigger_collection():
-    """手动触发新闻采集（调试用）"""
-    from collector import collect_all_topics
+    """手动触发新闻采集（调试用）
 
-    try:
-        saved = await collect_all_topics()
-        return {"status": "ok", "new_items_saved": saved}
-    except Exception:
-        logger.error("Manual collection failed")
-        raise HTTPException(status_code=500, detail="Collection failed.")
+    当 DRY_RUN 启用时立即短路，避免在调试期无谓地对外暴露回调或调用
+    采集器，保证行为显式可控。真实采集失败仍返回 500。
+    """
+    if _effective_run():
+        from collector import collect_all_topics
+        try:
+            saved = await collect_all_topics()
+            return {"status": "ok", "new_items_saved": saved}
+        except Exception:
+            logger.error("Manual collection failed")
+            raise HTTPException(status_code=500, detail="Collection failed.")
+    logger.info("Dry run: collection skipped")
+    return {"status": "dry_run", "notes": "manual collection disabled while DRY_RUN is active"}
 
 
 @admin.post("/cleanup-db")
@@ -322,7 +341,13 @@ async def list_deliveries(limit: int = Query(50, ge=1, le=500)):
 
 @admin.post("/send-message")
 async def send_test_message(phone: str, message: str):
-    """手动发送测试消息"""
+    """手动发送测试消息
+
+    DRY_RUN 启用时立即短路，避免在调试期无谓地向测试号码发送消息。
+    """
+    if not _effective_run():
+        logger.info("Dry run: message send skipped (DRY_RUN)")
+        return {"status": "dry_run", "notes": "message send disabled while DRY_RUN is active"}
     ok = await send_text_message(phone, message)
     return {"status": "ok" if ok else "failed"}
 

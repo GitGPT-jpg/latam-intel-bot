@@ -194,3 +194,125 @@ async def test_missing_token_blocks_when_not_dry_run(monkeypatch):
     monkeypatch.setattr(config, "DRY_RUN", False)
     assert await send_text_message("r", "hi") == (False, "")
     assert await send_template_message("r") == (False, "")
+
+
+async def test_trigger_collection_disabled_under_dry_run(client, monkeypatch):
+    """DRY_RUN 禁用时 /trigger-collection 短路且不命中采集器"""
+    called = AsyncMock(return_value=0)
+    import collector
+    monkeypatch.setattr(collector, "collect_all_topics", called)
+    async with client:
+        resp = await client.post("/admin/trigger-collection", headers={"Authorization": "Bearer test-admin"})
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "dry_run", "notes": "manual collection disabled while DRY_RUN is active"}
+    assert called.call_count == 0
+
+
+async def test_trigger_collection_runs_outside_dry_run(client, monkeypatch):
+    """DRY_RUN 关闭时 /trigger-collection 实际触发采集并返回新条数"""
+    called = AsyncMock(return_value=7)
+    import collector
+    monkeypatch.setattr(collector, "collect_all_topics", called)
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    async with client:
+        resp = await client.post("/admin/trigger-collection", headers={"Authorization": "Bearer test-admin"})
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "ok"
+        assert resp.json()["new_items_saved"] == 7
+    assert called.call_count == 1
+
+
+async def test_trigger_report_disabled_under_dry_run(client, monkeypatch):
+    """DRY_RUN 禁用时 /trigger-report 短路且不命中生成/发送函数"""
+    import report_generator
+    import delivery_store
+    gen = AsyncMock(return_value="R")
+    send = AsyncMock(return_value=[])
+    pending = AsyncMock(return_value=1)
+    monkeypatch.setattr(report_generator, "generate_daily_report", gen)
+    monkeypatch.setattr(whatsapp_bot, "send_report_to_all", send)
+    monkeypatch.setattr(delivery_store, "pending_deliveries_for", pending)
+    monkeypatch.setattr(config, "DRY_RUN", True)
+    async with client:
+        resp = await client.post("/admin/trigger-report", headers={"Authorization": "Bearer test-admin"})
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "dry_run", "notes": "manual report trigger disabled while DRY_RUN is active"}
+    assert gen.call_count == 0 and send.call_count == 0 and pending.call_count == 0
+
+
+async def test_trigger_report_runs_outside_dry_run(client, monkeypatch):
+    """DRY_RUN 关闭时 /trigger-report 实际触发生成并返回状态"""
+    import report_generator
+    import delivery_store
+    gen = AsyncMock(return_value="R")
+    send = AsyncMock(return_value=[])
+    pending = AsyncMock(return_value=0)
+    monkeypatch.setattr(report_generator, "generate_daily_report", gen)
+    monkeypatch.setattr(whatsapp_bot, "send_report_to_all", send)
+    monkeypatch.setattr(delivery_store, "pending_deliveries_for", pending)
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    async with client:
+        resp = await client.post("/admin/trigger-report", headers={"Authorization": "Bearer test-admin"})
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "ok"
+        assert resp.json()["date"].startswith("202")
+    assert gen.call_count == 1 and send.call_count == 1
+
+
+async def test_trigger_weekly_disabled_under_dry_run(client, monkeypatch):
+    """DRY_RUN 禁用时 /trigger-weekly 短路且不命中生成/发送函数"""
+    import report_generator
+    gen = AsyncMock(return_value="W")
+    monkeypatch.setattr(report_generator, "generate_weekly_report", gen)
+    async with client:
+        resp = await client.post("/admin/trigger-weekly", headers={"Authorization": "Bearer test-admin"})
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "dry_run", "notes": "manual report trigger disabled while DRY_RUN is active"}
+    assert gen.call_count == 0
+
+
+async def test_trigger_weekly_runs_outside_dry_run(client, monkeypatch):
+    """DRY_RUN 关闭时 /trigger-weekly 实际触发生成并返回状态"""
+    import report_generator
+    import delivery_store
+    gen = AsyncMock(return_value="W")
+    send = AsyncMock(return_value=[])
+    pending = AsyncMock(return_value=0)
+    monkeypatch.setattr(report_generator, "generate_weekly_report", gen)
+    monkeypatch.setattr(whatsapp_bot, "send_report_to_all", send)
+    monkeypatch.setattr(delivery_store, "pending_deliveries_for", pending)
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    async with client:
+        resp = await client.post("/admin/trigger-weekly", headers={"Authorization": "Bearer test-admin"})
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "ok"
+    assert gen.call_count == 1 and send.call_count == 1
+
+
+async def test_send_message_disabled_under_dry_run(client, monkeypatch):
+    """DRY_RUN 禁用时 /send-message 短路且不命中 send_text_message"""
+    monkeypatch.setattr(whatsapp_bot, "send_text_message", AsyncMock(return_value=(False, "")))
+    async with client:
+        resp = await client.post(
+            "/admin/send-message",
+            headers={"Authorization": "Bearer test-admin"},
+            params={"phone": "1", "message": "hi"},
+        )
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "dry_run", "notes": "message send disabled while DRY_RUN is active"}
+    assert whatsapp_bot.send_text_message.call_count == 0
+
+
+async def test_send_message_runs_outside_dry_run(client, monkeypatch):
+    """DRY_RUN 关闭时 /send-message 实际走 send_text_message"""
+    monkeypatch.setattr(application, "send_text_message", AsyncMock(return_value=(True, "")))
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    async with client:
+        resp = await client.post(
+            "/admin/send-message",
+            headers={"Authorization": "Bearer test-admin"},
+            params={"phone": "1", "message": "hi"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "ok"
+    assert application.send_text_message.call_count == 1
