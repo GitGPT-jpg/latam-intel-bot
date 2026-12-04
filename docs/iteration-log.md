@@ -216,6 +216,39 @@ R0 为静态审阅基线；尚未声称完成模型生成、真实采集或消�
 `/cleanup-db`、`/init-db`、`/confirm-report-publish` 等均不在交付链路，未硬加 DRY_RUN 门控属于合理范围。
 下一步可考虑在无人值守运行期增加 `DRY_RUN` 状态审计日志，或在 scheduler 触发层做交叉校验。
 
+## R7 — 把 DRY_RUN 门控从四个 HTTP 端点扩展到四个调度任务
+
+**时间**: 2026-12-04T17:05+08:00
+**提交**: `58fbced`
+
+问题：R6 给 `/trigger-report`、`/trigger-weekly`、`/send-message`、`/trigger-collection`
+加了 DRY_RUN 短路，但 `APScheduler` 直接调度四个 job 函数时**完全绕过** `effective_run()`
+门控——dry-run 模式下定时任务仍会调用 `collect_all_topics`、
+`generate_*`、`send_report_to_all`，与 `effective_run` 的整体治理目标自相矛盾。
+
+修复：`scheduler.py` 顶部导入 `effective_run`，并在四个 job 函数入口处加短路：
+
+- `_job_collect_news` — `if not effective_run():`
+- `_job_daily_report` — 同上（含 generate / send / pending 检查）
+- `_job_weekly_report` — 同上
+- `_job_weekly_cleanup_and_report` — 同上（含 cleanup / get_news_stats）
+
+dry-run 分支额外打 `logger.info(... skipped (DRY_RUN))`，保证无副作用。
+`cleanup_old_news` 虽属 DB 写，但一并跳过符合"交付链路 dry-run 全局短路"的策略一致性。
+
+验证：`pytest tests/` 523 passed（新增 8 个调度门控测试，每端点 × dry-run 短路 / 真实两条路径）；
+`ruff check app.py tests/ scheduler.py` 干净；`pip check` 无断裂依赖。
+
+闭环：dry-run 态定时任务不再触碰任何交付侧函数，`effective_run()` 真正成为
+"交付链路唯一治理入口"，端到端 dry-run 策略覆盖 HTTP 端点 + 定时任务两级。
+
+风险提示：本次改动未新增 UI / 配置入口，运维侧只需确保生产部署的 `DRY_RUN`
+始终为 `false` 以恢复真实调度；调度器本身由 `app.lifespan` 管理启动/停止，
+不影响 `start_scheduler` / `stop_scheduler` API。
+
+下一步可考虑：在 dry-run 段增加 `DRY_RUN` 常驻审计日志，便于回溯"谁在什么时候
+误开了 dry-run"；或对 scheduler 的 `misfire_grace_time` 做环境感知调整。
+
 ## 停止说明 — 2026-12-04
 
 收到停止并提交当前成果的指令后，取消第四轮后台任务，不继续三小时迭代。
