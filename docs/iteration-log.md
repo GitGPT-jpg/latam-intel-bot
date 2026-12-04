@@ -321,7 +321,25 @@ dry-run 分支额外打 `logger.info(... skipped (DRY_RUN))`，保证无副作�
 `get_llm_client` 懒初始化分支（46-48）依赖 `llm` 模块真实客户端，较难纯测试。
 无新增 UI / 配置入口，运维侧保持 `DRY_RUN=false`。
 
-## 停止说明 — 2026-12-04
+## R11 — code-redundancy cleanup: scheduler imports, DRY_RUN gate, WHATSAPP_API_URL dedup — 2026-12-04T17:55+08:00
+
+提交：`8c27880`，已推送到 `origin/main`（ahead of `0732a94`）。
+
+表面冗余清理（三项，均不引入变更行为）：
+
+- `scheduler.py`：三个作业函数内重复的 `import pytz`、`from datetime import ...` 已提升为模块级导入（`apscheduler` 类库常量集中声明，减少将来误改时回退风险）。ruff 自动修复两处排序。
+- `report_generator.py`：`DRY_RUN` + `not DEEPSEEK_API_KEY` 二元判断在 `generate_daily_report` 与 `generate_weekly_report` 重复出现，抽取为单一 `use_model()` 谓词，两个消费者共用同一个真源，消除未来一处修改漏改另一处的风险。
+- `whatsapp_bot.py` / `config.py`：`WHATSAPP_API_URL` 原先在两处各自定义（bot 全局与 config 属性），后者从未被使用；合并为 config 属性后，bot 直接引用 `config.WHATSAPP_API_URL`，删除冗余局部常量，测试断言同步改为 `config.WHATSAPP_API_URL`。
+
+验证：
+
+- `pytest tests/ -q`：539 passed（无新增用例，重构保覆盖）；
+- `ruff check .`：All checks passed；
+- `pip-audit -r requirements.txt`：No known vulnerabilities found；
+- `confidentiality-guard` 扫描暂存区：未发现泄露。
+
+扣分与边界：三项均为表层清理，未触及功能性缺陷或性能；
+后续如继续深化，可按同治理粒度推进 `_extract_report_summary` 与 `send_report_to_all` 覆盖缺口（当前 60%/57%）。## 停止说明 — 2026-12-04
 
 收到停止并提交当前成果的指令后，取消第四轮后台任务，不继续三小时迭代。
 三小时原目标未完成；保留已完成快照和逐轮评分，第四轮不虚报完成或打通过分。
