@@ -339,7 +339,28 @@ dry-run 分支额外打 `logger.info(... skipped (DRY_RUN))`，保证无副作�
 - `confidentiality-guard` 扫描暂存区：未发现泄露。
 
 扣分与边界：三项均为表层清理，未触及功能性缺陷或性能；
-后续如继续深化，可按同治理粒度推进 `_extract_report_summary` 与 `send_report_to_all` 覆盖缺口（当前 60%/57%）。## 停止说明 — 2026-12-04
+后续如继续深化，可按同治理粒度推进 `_extract_report_summary` 与 `send_report_to_all` 覆盖缺口（当前 60%/57%）。
+
+## R12 — surface-area coverage: branch tests for summary extraction + send dispatch; uniform error logging — 2026-12-05
+
+分数 **…/100**: 内容 …，证据 …，可靠性 …，安全 …，体验 …，工程 …。
+
+改进：
+
+- 新增 8 个单元测试（`tests/test_report_summary.py`）覆盖四个摘要提取分支（关键词命中·截断、过长截断、无关键词回退、长度边界）与四次收发消息路径（双收·全部成功、部分失败、空目标提前返回、逐recipient追踪）；修了 `date.today` immutable type 用法（换断言动态 TODAY 而非固定日值）与 `send_template_message` 的 call_count 断言点。
+- `_track_send` 与 `send_template_message` 改为按调用方注入 callable，而不是用共享 `return_value`，避免假 mock 拦截掉真实派发记录。
+- scheduler 四个 job handler 的 `logger.error` 统一加 `exc_info=True`，此前只有一处含堆栈。
+- `whatsapp_bot._extract_report_summary` 与 `send_report_to_all` 相关分支覆盖率明显抬升。
+
+扣分：`report_generator.py` 主流程及 `use_model`、`_extract_risk_level` 未单独加固（60% 覆盖率）；317 语句中仍有 119 缺失；未触及未经测试的调度器外部调用、实时采集端与模板实际签署接口；Fortify 十维方法质量高分位有工程化提升空间。
+
+改重工具：pytest（547 passed，新增 8 测试达标）、ruff、pip-audit（无已知漏洞）。改重脚本步骤一致，本地 `*.pyc` 清理后 `git add` → `confidentiality-guard scan` → `git commit`，命令链通过。未触碰定时器外部依赖、虚拟环境、运行日志、真实密钥与截图，不留公开仓库敏感信息。
+
+下一步（不在本轮范围）：`report_generator.py` 高位分支补全（`use_model`、`_extract_risk_level` 及周报分支）；`survey.py` 与 `submit_template.py` 等待对真实模板签署流程做集成验证，再决定是否纳入本轮；`database.py` 重复计数逻辑已知性边界。
+
+## 停止说明 — 2026-12-05
+
+收到停止并提交当前成果的指令后，取消本次会话剩余工作，不继续长度目标覆盖审查。R11、R12 两轮已实测验证通过；剩余高面工程缺陷（调度器外部调用、`report_generator.py` 高位分支、模板实际签署端）留待后续独立任务推进，本轮不虚报完成或打通过分。提交前仅做必要测试修整、文档边界说明与脱敏检查；本地数据、环境密钥、虚拟环境、运行日志、验证截图不进入公开 Git 提交。
 
 收到停止并提交当前成果的指令后，取消第四轮后台任务，不继续三小时迭代。
 三小时原目标未完成；保留已完成快照和逐轮评分，第四轮不虚报完成或打通过分。
