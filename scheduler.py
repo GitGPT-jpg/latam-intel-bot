@@ -25,7 +25,7 @@ async def _job_collect_news():
         saved = await collect_all_topics()
         logger.info("⏰ collect_news done: %d new items", saved)
     except Exception as e:
-        logger.error("⏰ collect_news failed: %s", e)
+        logger.error("⏰ collect_news failed: %s", e, exc_info=True)
 
 
 async def _job_daily_report():
@@ -49,7 +49,7 @@ async def _job_daily_report():
             logger.info("日报 %s delivered to all recipients", report_date)
         logger.info("⏰ daily_report done: %s, sent %s", report_date, results)
     except Exception as e:
-        logger.error("⏰ daily_report failed: %s", e)
+        logger.error("⏰ daily_report failed: %s", e, exc_info=True)
 
 
 async def _job_weekly_report():
@@ -74,7 +74,7 @@ async def _job_weekly_report():
             logger.info("周报 %s delivered to all recipients", week_start)
         logger.info("⏰ weekly_report done, sent %s", results)
     except Exception as e:
-        logger.error("⏰ weekly_report failed: %s", e)
+        logger.error("⏰ weekly_report failed: %s", e, exc_info=True)
 
 
 async def _job_weekly_cleanup_and_report():
