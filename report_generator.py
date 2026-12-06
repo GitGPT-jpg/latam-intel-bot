@@ -225,7 +225,7 @@ def _extract_risk_level(content: str) -> str:
     return "UNKNOWN"
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover
     logging.basicConfig(level=logging.INFO)
     report = asyncio.run(generate_daily_report())
     print(report[:500])

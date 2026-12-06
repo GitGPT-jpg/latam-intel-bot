@@ -6,6 +6,7 @@ generators, whose branches were under-covered in the R0 baseline. Covers:
 `generate_daily_report` success / no-data / model-validation-failure paths,
 and `generate_weekly_report` no-data / no-model / model-failure paths."""
 
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -292,3 +293,103 @@ async def test_weekly_report_model_success(monkeypatch):
     )
     out = await report_generator.generate_weekly_report()
     assert isinstance(out, str) and len(out) > 0
+
+
+# --------------------------------------------------------------------------
+# `generate_daily_report` — additional model branches
+# --------------------------------------------------------------------------
+
+_VALID_BRIEFING_JSON = json.dumps({
+    "report_date": "2026-12-05",
+    "executive_summary": "briefing summary",
+    "overall_risk": "LOW",
+    "stories": [{
+        "title": "news headline",
+        "topic": "a",
+        "country": "b",
+        "facts": ["fact one"],
+        "analysis": "analysis text",
+        "why_it_matters": "why matters text",
+        "risk": "LOW",
+        "confidence": "single_source",
+        "source_ids": ["S001"],
+    }],
+})
+
+
+def _valid_response(content=_VALID_BRIEFING_JSON):
+    resp = MagicMock()
+    resp.choices = [MagicMock(
+        finish_reason="stop",
+        message=MagicMock(content=content))]
+    resp.usage = MagicMock(prompt_tokens=7, completion_tokens=13, total_tokens=20)
+    return resp
+
+
+def test_get_llm_client_caches_after_first_creation():
+    # L41-43: first call triggers create_llm_client(); second returns cached
+    calls = []
+
+    def fake_create():
+        calls.append(1)
+        return "CACHED_CLIENT"
+
+    with patch("report_generator.create_llm_client", fake_create):
+        c1 = report_generator.get_llm_client()
+        c2 = report_generator.get_llm_client()
+    assert c1 == "CACHED_CLIENT"
+    assert c2 == "CACHED_CLIENT"
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_daily_report_records_usage_when_model_returns_usage(monkeypatch):
+    # L114-118: valid JSON + non-empty stories + usage populated
+    monkeypatch.setattr(report_generator, "use_model", lambda: True)
+    client = MagicMock(chat=MagicMock(completions=MagicMock(
+        create=AsyncMock(return_value=_valid_response()))))
+    captured = {}
+
+    async def _capture(report_date, content, summary, risk, dumped, evidence, quality):
+        captured["quality"] = quality
+
+    monkeypatch.setattr(report_generator, "get_llm_client", lambda: client)
+    monkeypatch.setattr(report_generator, "save_report_bundle", _capture)
+    evidence = [{"source_id": "S001", "title": "t", "source": "s",
+                 "description": "d", "url": "u"}]
+    with patch.object(report_generator, "build_evidence", return_value=evidence):
+        out = await report_generator.generate_daily_report("2026-12-05")
+    assert isinstance(out, str) and len(out) > 0
+    assert captured["quality"]["mode"] == "model"
+    assert captured["quality"]["usage"]["total_tokens"] == 20
+
+
+@pytest.mark.asyncio
+async def test_daily_report_empty_stories_raises_and_falls_back(monkeypatch):
+    # L115-116: valid briefing with empty stories -> ValueError caught -> fallback
+    monkeypatch.setattr(report_generator, "use_model", lambda: True)
+    resp = MagicMock()
+    resp.choices = [MagicMock(
+        finish_reason="stop",
+        message=MagicMock(content=json.dumps({
+            "report_date": "2026-12-05",
+            "executive_summary": "x",
+            "overall_risk": "UNKNOWN",
+            "stories": [],
+        })))]
+    resp.usage = MagicMock(prompt_tokens=1, completion_tokens=2, total_tokens=3)
+    client = MagicMock(chat=MagicMock(completions=MagicMock(
+        create=AsyncMock(return_value=resp))))
+    captured = {}
+
+    async def _capture(report_date, content, summary, risk, dumped, evidence, quality):
+        captured["quality"] = quality
+
+    monkeypatch.setattr(report_generator, "get_llm_client", lambda: client)
+    monkeypatch.setattr(report_generator, "save_report_bundle", _capture)
+    evidence = [{"source_id": "S001", "title": "t", "source": "s",
+                 "description": "d", "url": "u"}]
+    with patch.object(report_generator, "build_evidence", return_value=evidence):
+        out = await report_generator.generate_daily_report("2026-12-05")
+    assert isinstance(out, str) and len(out) > 0
+    assert captured["quality"]["fallback_reason"] == "validation_failed"
