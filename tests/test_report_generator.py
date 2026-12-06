@@ -235,3 +235,60 @@ def _good_response():
     )]
     resp.usage = MagicMock(prompt_tokens=10, completion_tokens=20, total_tokens=30)
     return resp
+
+
+# --------------------------------------------------------------------------
+# `_format_news_for_prompt` — published_at truncation
+# --------------------------------------------------------------------------
+def test_format_news_truncates_long_published_at():
+    item = {
+        "topic": "energy",
+        "title": "t",
+        "source": "src",
+        "description": "d",
+        "url": "u",
+        "published_at": "2026-12-06T10:30:00+08:00",
+    }
+    out = report_generator._format_news_for_prompt([item])
+    assert "时间：" in out
+    assert len(out.split("时间：")[-1].strip()) <= 10  # truncated to ~10 chars
+
+
+# --------------------------------------------------------------------------
+# `generate_daily_report` — no-model branch (non-empty evidence)
+# --------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_daily_report_no_model_with_evidence(monkeypatch):
+    monkeypatch.setattr(report_generator, "use_model", lambda: False)
+    evidence = [{"source_id": "S001", "title": "t1", "source": "s",
+                 "description": "d", "url": "u"}]
+    with patch.object(report_generator, "build_evidence", return_value=evidence):
+        out = await report_generator.generate_daily_report("2026-12-05")
+    assert isinstance(out, str) and len(out) > 0
+
+
+# --------------------------------------------------------------------------
+# `generate_weekly_report` — model success path with daily reports
+# --------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_weekly_report_model_success(monkeypatch):
+    monkeypatch.setattr(report_generator, "use_model", lambda: True)
+    resp = MagicMock()
+    resp.choices = [MagicMock(
+        finish_reason="stop",
+        message=MagicMock(content="# 拉美资讯周报")),
+    ]
+    resp.usage = MagicMock(prompt_tokens=1, completion_tokens=2, total_tokens=3)
+    client = MagicMock(chat=MagicMock(completions=MagicMock(
+        create=AsyncMock(return_value=resp))))
+    monkeypatch.setattr(report_generator, "get_llm_client", lambda: client)
+    reports = [{"report_date": "2026-12-01", "content": "daily content"}]
+    monkeypatch.setattr(
+        report_generator, "get_recent_daily_reports",
+        AsyncMock(return_value=reports),
+    )
+    monkeypatch.setattr(
+        report_generator, "save_weekly_report", AsyncMock(return_value=None)
+    )
+    out = await report_generator.generate_weekly_report()
+    assert isinstance(out, str) and len(out) > 0

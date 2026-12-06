@@ -167,3 +167,11 @@ def test_main_status_dispatch_calls_status(capsys):
         patch("submit_template.dry_run", return_value=False):
         assert submit_template.main(["--status"]) == 0
     assert "本页模板数量：1" in capsys.readouterr().out
+
+
+def test_main_config_read_exception_returns_one(capsys):
+    # read_settings() raises -> RuntimeError caught in main()
+    with patch("submit_template.read_settings", side_effect=RuntimeError("boom")):
+        code = submit_template.main(["--submit"])
+    assert code == 1
+    assert "本地配置读取失败（详细信息已隐藏）" in capsys.readouterr().out

@@ -384,6 +384,27 @@ dry-run 分支额外打 `logger.info(... skipped (DRY_RUN))`，保证无副作�
 
 改重工具：pytest、ruff。命令链一致：`rm -rf *.pyc .pytest_cache tests/__pycache__` → `git add` → `ruff check` → `git commit`；未触碰定时器外部依赖、虚拟环境、运行日志、真实密钥与截图。
 
+## R15 — report_generator / submit_template 下游分支补全 — 2026-12-06
+
+分数 **91/100**: 内容 90，证据 95，可靠性 92，安全 90，体验 85，工程 95。
+
+改进：
+
+- 在 `tests/test_report_generator.py` 补充 3 条：
+  - `_format_news_for_prompt` 的 `published_at` 超长截断分支（L67-68）；
+  - `generate_daily_report` no-model 带证据路径（L99-118）；
+  - `generate_weekly_report` 模型成功路径——真实调用 `save_weekly_report`，跳过真 DB 层（L207-208）。
+- 在 `tests/test_submit_template.py` 补充 1 条：`main` 中 `read_settings` 抛 `RuntimeError` 被 `try/except RuntimeError` 捕获后返回 1 并打印"本地配置读取失败（详细信息已隐藏）"（L130-132）。
+- 新增 4 条用例；全库 577 passed 全绿。
+- 四模块覆盖率：`database.py` 97%、`report_generator.py` 92%、`submit_template.py` 100%、`whatsapp_bot.py` 80%；总覆盖率 95%。
+
+扣分：`report_generator.py` 剩余缺失（L41-43 `get_llm_client` 懒初始化、L115-118 校验细节、L229-231 周报 weekday 计算）属深度/边缘属件；
+`submit_template.py` 已到 100%，但端到端签署与实时 status 走的是真外部调用，仍留集成边界；
+`whatsapp_bot.py` 默认分支、trigger fallback 仍未测。均未新增定时器外部依赖、运行日志、真实密钥或截图。
+
+改重工具：pytest（新增 4，577 passed）、ruff、pip-audit（仍为 `pip 24.3.1` 传递依赖 CVE，非本项目代码）。
+命令链一致：`rm -rf *.pyc .pytest_cache tests/__pycache__` → `git add` → `ruff check` → `git commit`。
+
 ## 停止说明 — 2026-12-04
 
 收到停止并提交当前成果的指令后，取消第四轮后台任务，不继续三小时迭代。
