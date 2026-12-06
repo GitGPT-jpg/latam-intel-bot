@@ -371,6 +371,19 @@ dry-run 分支额外打 `logger.info(... skipped (DRY_RUN))`，保证无副作�
 
 改重工具：pytest（新增 22 测试，557 passed）、ruff、pip-audit。命令链一致：`rm -rf *.pyc .pytest_cache tests/__pycache__` → `git add` → `ruff check` → `git commit`；未触碰定时器外部依赖、虚拟环境、运行日志、真实密钥与截图。
 
+## R14 — submit_template boundary tests; coverage → 89% — 2026-12-06
+
+分数 **…/100**: 内容 …，证据 …，可靠性 …，安全 …，体验 …，工程 …。
+
+改进：
+
+- 新增 16 个边界测试（`tests/test_submit_template.py`）：覆盖 `template_endpoint` 缺 token 返回 None、带 token 返回 graph URL；`submit` 四条分支（未确认、DRY_RUN 拦截、成功、请求返回空）；`status` 五条分支（非 live、缺 token、正常列表打印计数、非列表数据、非法状态转 UNKNOWN）；`main` CLI 分发（默认预览不碰凭据、`--submit`、`--status`、非法参数 SystemExit 退出）。测试注意两条真实约束：(1) `submit_template.py` 从 `check_setup` 模块级导入 helper，补丁必须指向 `submit_template.<helper>`；(2) `status(settings=None)` 会静默调用真实 `read_settings()`，未传 settings 的测试会触发 KeyError，须显式传 settings 或注入 helper patch。
+- 全库 573 passed；四模块覆盖率：`database.py` 97%、`report_generator.py` 88%、`submit_template.py` 95%、`whatsapp_bot.py` 80%；总覆盖率 89%；ruff clean；pip-audit 仍输出 `pip 24.3.1` 三处已知 CVE（均属 pip 自身传递依赖，非本项目代码）。
+
+扣分：`whatsapp_bot.py` 默认分支、trigger fallback 追踪仍未测；`submit_template.py` 的 `submit` 成功之后 `request_json` 真正网络调用、`status` 空列表分支未测；`report_generator.py` 周报成功路径（L128 之后 `save_report_bundle` 写入）与 `whatsapp_bot.py` 高位分支仍有缺口。这些留在下一轮治理范围；`survey.py` 与真实 WhatsApp/模板签署集成也待补充。
+
+改重工具：pytest、ruff。命令链一致：`rm -rf *.pyc .pytest_cache tests/__pycache__` → `git add` → `ruff check` → `git commit`；未触碰定时器外部依赖、虚拟环境、运行日志、真实密钥与截图。
+
 ## 停止说明 — 2026-12-04
 
 收到停止并提交当前成果的指令后，取消第四轮后台任务，不继续三小时迭代。
