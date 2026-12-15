@@ -239,7 +239,9 @@ async def _track_send(
         return False, "", {"claimed": claimed, "status": "failed"}
 
 
-async def send_report_to_all(report_content: str, report_type: str = "日报") -> dict:
+async def send_report_to_all(
+    report_content: str, report_type: str = "日报", *, report_date: str | None = None
+) -> dict:
     """向所有目标号码推送日报，使用已审批的 latam_daily_brief 模板。
 
     模板变量：
@@ -252,7 +254,9 @@ async def send_report_to_all(report_content: str, report_type: str = "日报") -
         logger.warning("No target phone numbers configured")
         return {"success": 0, "failed": 0}
 
-    today = datetime.date.today().strftime("%Y-%m-%d")
+    from zoneinfo import ZoneInfo
+
+    today = datetime.datetime.now(ZoneInfo(config.TIMEZONE)).date().isoformat()
     summary = _extract_report_summary(report_content)
 
     parameters = [
@@ -264,7 +268,7 @@ async def send_report_to_all(report_content: str, report_type: str = "日报") -
     for phone in config.TARGET_PHONE_NUMBERS:
         ok, _, _ = await _track_send(
             report_type=report_type,
-            report_date=today,
+            report_date=report_date or today,
             content=report_content,
             recipient=phone,
             send_func=send_template_message,

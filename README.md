@@ -2,6 +2,14 @@
 
 # LatAm Intel Bot
 
+## Personal Weixin ClawBot
+
+Invite individual readers to receive and query saved daily editions in Weixin.
+See the [Chinese setup and privacy guide](docs/weixin.md). The adapter is off by
+default. Run `python -m weixin demo` after installing dependencies for a local
+fictional conversation. Live binding and delivery still need account testing.
+Proactive notifications depend on recent reader interaction.
+
 ## Current development snapshot
 
 The current snapshot adds evidence-bound structured daily briefings, a read-only
@@ -19,17 +27,14 @@ PYTHON_DOTENV_DISABLED=1 DRY_RUN=true SCHEDULER_ENABLED=false .venv/bin/python -
 ```
 
 Open `http://127.0.0.1:8000/`. The reader never generates or sends reports;
-demo data is opt-in and clearly labelled. `DRY_RUN` disables daily/weekly model
-generation and WhatsApp sends, but **does not disable explicit collection calls
-or every chat-model path**. Keep credentials absent and scheduling disabled for
-offline inspection. Admin endpoints require a locally configured Bearer token;
-POST webhooks require the Meta app secret and an enrolled sender.
+demo data is opt-in and clearly labelled. Keep credentials absent and scheduling
+disabled for offline inspection. Admin routes require a Bearer token. POST
+webhooks require the Meta app secret and an enrolled sender.
 
-`delivery_store.py` is a tested standalone inbox/delivery ledger, **not yet wired
-into live webhook processing or sending**. Durable processing, per-recipient
-delivery receipts, independently evidenced weekly summaries, and production
-integration validation remain unfinished. Public reader endpoints have no
-reader authentication; keep the server local unless reports may be public.
+WhatsApp uses a persistent inbox and delivery ledger. Weixin has a separate
+private store. Provider acceptance does not establish delivery.
+Reader endpoints currently have no authentication. Keep the server local unless
+reports may be public.
 Stored links and valid JSON do not establish factual correctness.
 
 The sections below describe the original workflow. Template approval must be

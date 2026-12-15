@@ -339,6 +339,16 @@ async def get_delivery_summary(
     return counts
 
 
+async def recent_deliveries(limit: int) -> list[dict]:
+    """Recent WhatsApp attempts for the authenticated admin view."""
+    _require_limit(limit, maximum=500)
+    async with _connect() as db:
+        rows = await db.execute_fetchall(
+            "SELECT * FROM deliveries ORDER BY updated_at DESC, id DESC LIMIT ?", (limit,)
+        )
+        return [dict(row) for row in rows]
+
+
 async def get_deliveries(
     report_type: str, report_date: str | None = None
 ) -> list[dict]:

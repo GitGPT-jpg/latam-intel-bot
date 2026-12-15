@@ -6,6 +6,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 import pytz
 from config import config
+from daily_delivery import dispatch_daily
 from whatsapp_bot import effective_run
 
 logger = logging.getLogger(__name__)
@@ -35,8 +36,6 @@ async def _job_daily_report():
             logger.info("Dry run: scheduled job 'daily_report' skipped (DRY_RUN)")
             return
         from report_generator import generate_daily_report
-        from whatsapp_bot import send_report_to_all
-        from delivery_store import pending_deliveries_for
         import pytz
         from datetime import datetime
 
@@ -44,11 +43,9 @@ async def _job_daily_report():
         report_date = datetime.now(tz).strftime("%Y-%m-%d")
 
         report_content = await generate_daily_report(report_date)
-        results = await send_report_to_all(report_content, "日报")
-        pending = await pending_deliveries_for("日报", report_date)
-        if pending == 0:
-            logger.info("日报 %s delivered to all recipients", report_date)
-        logger.info("⏰ daily_report done: %s, sent %s", report_date, results)
+        result = await dispatch_daily(report_date, report_content)
+        logger.info("Daily dispatch %s status=%s pending=%s weixin=%s",
+                    report_date, result["status"], result["pending"], result["weixin"])
     except Exception as e:
         logger.error("⏰ daily_report failed: %s", e)
 
@@ -62,7 +59,6 @@ async def _job_weekly_report():
             return
         from report_generator import generate_weekly_report
         from whatsapp_bot import send_report_to_all
-        from delivery_store import pending_deliveries_for
         import pytz
         from datetime import datetime, timedelta
 
@@ -71,11 +67,8 @@ async def _job_weekly_report():
         week_start = (today - timedelta(days=6)).strftime("%Y-%m-%d")
 
         report_content = await generate_weekly_report()
-        results = await send_report_to_all(report_content, "周报")
-        pending = await pending_deliveries_for("周报", week_start)
-        if pending == 0:
-            logger.info("周报 %s delivered to all recipients", week_start)
-        logger.info("⏰ weekly_report done, sent %s", results)
+        await send_report_to_all(report_content, "周报", report_date=week_start)
+        logger.info("Weekly dispatch completed for %s", week_start)
     except Exception as e:
         logger.error("⏰ weekly_report failed: %s", e)
 
@@ -89,7 +82,6 @@ async def _job_weekly_cleanup_and_report():
             return
         from report_generator import generate_weekly_report
         from whatsapp_bot import send_report_to_all
-        from delivery_store import pending_deliveries_for
         from database import cleanup_old_news, get_news_stats
         import pytz
         from datetime import datetime, timedelta
@@ -99,11 +91,8 @@ async def _job_weekly_cleanup_and_report():
         week_start = (today - timedelta(days=6)).strftime("%Y-%m-%d")
         # 生成周报（在清理前，确保数据完整）
         report_content = await generate_weekly_report()
-        results = await send_report_to_all(report_content, "周报")
-        pending = await pending_deliveries_for("周报", week_start)
-        if pending == 0:
-            logger.info("周报 %s delivered to all recipients", week_start)
-        logger.info("⏰ weekly_report done, sent %s", results)
+        await send_report_to_all(report_content, "周报", report_date=week_start)
+        logger.info("Weekly dispatch completed for %s", week_start)
 
         # 清理7天前旧数据
         deleted = await cleanup_old_news(days=7)
@@ -115,16 +104,25 @@ async def _job_weekly_cleanup_and_report():
     except Exception as e:
         logger.error("⏰ weekly_cleanup_and_report failed: %s", e, exc_info=True)
 
+
+async def _collect_then_publish():
+    """Catch items published after the previous six-hourly poll before the 24h cutoff."""
+    await _job_collect_news()
+    await _job_daily_report()
+
+
 def start_scheduler():
     """启动所有定时任务"""
     if not config.SCHEDULER_ENABLED or scheduler.running:
         return
     tz = pytz.timezone(config.TIMEZONE)
 
-    # 每6小时采集一次新闻（00:00 / 06:00 / 12:00 / 18:00）
+    # Skip the separate poll when the daily task already starts at that time.
+    hours = [hour for hour in (0, 6, 12, 18)
+             if (hour, 0) != (config.DAILY_REPORT_HOUR, config.DAILY_REPORT_MINUTE)]
     scheduler.add_job(
         _job_collect_news,
-        CronTrigger(hour="0,6,12,18", minute=0, timezone=tz),
+        CronTrigger(hour=",".join(map(str, hours)), minute=0, timezone=tz),
         id="collect_news",
         name="新闻采集",
         replace_existing=True,
@@ -133,7 +131,7 @@ def start_scheduler():
 
     # 每天指定时间推送日报（默认 08:00 北京时间）
     scheduler.add_job(
-        _job_daily_report,
+        _collect_then_publish,
         CronTrigger(
             hour=config.DAILY_REPORT_HOUR,
             minute=config.DAILY_REPORT_MINUTE,

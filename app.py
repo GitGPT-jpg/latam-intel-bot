@@ -4,7 +4,7 @@ FastAPI 主入口 - WhatsApp Webhook 处理
 
 import logging
 import asyncio
-import uuid
+import hashlib
 import hmac
 import json
 from contextlib import asynccontextmanager, suppress
@@ -25,6 +25,8 @@ from delivery_store import (
 )
 from whatsapp_bot import handle_incoming_message, send_text_message
 from whatsapp_bot import effective_run as _effective_run
+from daily_delivery import dispatch_daily
+from weixin import live as weixin_live, runtime as weixin_runtime, state as weixin_state
 from scheduler import start_scheduler, stop_scheduler
 from security import require_admin, verify_webhook_signature
 from report_store import get_report_bundle, init_report_store, list_reports
@@ -76,6 +78,10 @@ async def lifespan(app: FastAPI):
     await init_db()
     await init_report_store()
     await init_delivery_store()
+    weixin_task = None
+    if weixin_live():
+        await weixin_state.init()
+        weixin_task = asyncio.create_task(weixin_runtime.run())
     if config.SCHEDULER_ENABLED:
         start_scheduler()
     logger.info(
@@ -88,15 +94,16 @@ async def lifespan(app: FastAPI):
     finally:
         logger.info("Shutting down...")
         stop_scheduler()
-        if _WEBHOOK_WORKER_TASK is not None:
-            _WEBHOOK_WORKER_TASK.cancel()
-            with suppress(asyncio.CancelledError):
-                await _WEBHOOK_WORKER_TASK
+        for task in (_WEBHOOK_WORKER_TASK, weixin_task):
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
 
 
 app = FastAPI(
     title="拉美资讯监测系统",
-    description="自动采集拉美资讯，通过 WhatsApp 推送日报、周报，支持对话查询",
+    description="自动采集拉美资讯，支持微信 ClawBot 私聊、日报订阅及 WhatsApp 日报和周报",
     version="2.0.0",
     lifespan=lifespan,
 )
@@ -208,14 +215,16 @@ async def receive_webhook(request: Request):
                         if interactive.get("type") == "button_reply":
                             text = interactive.get("button_reply", {}).get("title")
                     if isinstance(text, str) and text.strip():
-                        messages.append((phone, text[:4000]))
+                        identifier = message.get("id")
+                        if not isinstance(identifier, str) or not identifier.strip():
+                            canonical = json.dumps(message, sort_keys=True).encode()
+                            identifier = hashlib.sha256(canonical).hexdigest()
+                        messages.append({"id": "wa:" + identifier, "phone": phone, "text": text[:4000]})
     except (AttributeError, TypeError):
         raise HTTPException(400, "Invalid webhook structure.")
     try:
-        for phone, text in messages:
-            await enqueue_webhook(
-                [{"id": uuid.uuid4().hex, "phone": phone, "text": text[:4000]}]
-            )
+        if messages:
+            await enqueue_webhook(messages, max_queue=config.WEBHOOK_MAX_TASKS)
     except QueueFullError:
         raise HTTPException(503, "Webhook processing capacity reached.")
 
@@ -238,14 +247,12 @@ async def health_check():
 async def trigger_daily_report():
     """手动触发日报生成（调试用）
 
-    DRY_RUN 启用时立即短路，避免在调试期无谓地生成报告或调用 WhatsApp 发送。
+    DRY_RUN 启用时立即短路。真实运行会向启用的渠道发送日报。
     """
     if not _effective_run():
         logger.info("Dry run: manual daily report trigger skipped")
         return {"status": "dry_run", "notes": "manual report trigger disabled while DRY_RUN is active"}
     from report_generator import generate_daily_report
-    from whatsapp_bot import send_report_to_all
-    from delivery_store import pending_deliveries_for
     import pytz
     from datetime import datetime
 
@@ -253,11 +260,7 @@ async def trigger_daily_report():
         tz = pytz.timezone(config.TIMEZONE)
         report_date = datetime.now(tz).strftime("%Y-%m-%d")
         report_content = await generate_daily_report(report_date)
-        results = await send_report_to_all(report_content, "日报")
-        pending = await pending_deliveries_for("日报", report_date)
-        if pending == 0:
-            logger.info("手动日报 %s delivered to all recipients", report_date)
-        return {"status": "ok", "date": report_date, "pending": pending, "sent": results}
+        return await dispatch_daily(report_date, report_content)
     except Exception as e:
         logger.error("Manual report trigger failed: %s", e)
         raise HTTPException(status_code=500, detail="Report generation failed.")
@@ -282,7 +285,7 @@ async def trigger_weekly_report():
         today = datetime.now(tz).date()
         week_start = (today - timedelta(days=6)).strftime("%Y-%m-%d")
         report_content = await generate_weekly_report()
-        results = await send_report_to_all(report_content, "周报")
+        results = await send_report_to_all(report_content, "周报", report_date=week_start)
         return {"status": "ok", "week_start": week_start, "sent": results}
     except Exception as e:
         logger.error("Manual weekly trigger failed: %s", e)
@@ -334,9 +337,9 @@ async def db_stats():
 @admin.get("/deliveries")
 async def list_deliveries(limit: int = Query(50, ge=1, le=500)):
     """List recent delivery records with status."""
-    from delivery_store import get_deliveries
+    from delivery_store import recent_deliveries
 
-    return await get_deliveries(limit=limit)
+    return await recent_deliveries(limit)
 
 
 @admin.post("/send-message")
@@ -348,7 +351,7 @@ async def send_test_message(phone: str, message: str):
     if not _effective_run():
         logger.info("Dry run: message send skipped (DRY_RUN)")
         return {"status": "dry_run", "notes": "message send disabled while DRY_RUN is active"}
-    ok = await send_text_message(phone, message)
+    ok, _ = await send_text_message(phone, message)
     return {"status": "ok" if ok else "failed"}
 
 

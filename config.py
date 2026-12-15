@@ -17,10 +17,15 @@ class Config:
 
     # External side effects are opt-in. The API can be inspected without secrets.
     SCHEDULER_ENABLED: bool = os.getenv("SCHEDULER_ENABLED", "false").lower() == "true"
-    DRY_RUN: bool = os.getenv("DRY_RUN", "true").lower() == "true"
+    DRY_RUN: bool = os.getenv("DRY_RUN", "true").lower() != "false"
     ADMIN_API_TOKEN: str = os.getenv("ADMIN_API_TOKEN", "")
     WEBHOOK_MAX_BYTES: int = 262_144
     WEBHOOK_MAX_TASKS: int = 32
+
+    # --- Personal Weixin ClawBot ---
+    WEIXIN_ENABLED: bool = os.getenv("WEIXIN_ENABLED", "false").lower() == "true"
+    WEIXIN_STATE_DIR: str = os.getenv("WEIXIN_STATE_DIR", "./data/weixin")
+    WEIXIN_AI_DAILY_LIMIT: int = max(0, int(os.getenv("WEIXIN_AI_DAILY_LIMIT", "10")))
 
     # --- WhatsApp ---
     WHATSAPP_ACCESS_TOKEN: str = os.getenv("WHATSAPP_ACCESS_TOKEN", "")
