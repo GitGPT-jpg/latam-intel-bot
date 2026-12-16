@@ -23,6 +23,17 @@ class Config:
     WEBHOOK_MAX_TASKS: int = 32
 
     # --- WhatsApp ---
+    # Provider: "meta" (official Cloud API) or "waha" (self-hosted QR-code WhatsApp HTTP API)
+    WHATSAPP_PROVIDER: str = os.getenv("WHATSAPP_PROVIDER", "meta").strip().lower()
+    WAHA_HOST: str = os.getenv("WAHA_HOST", "127.0.0.1")
+    WAHA_PORT: str = os.getenv("WAHA_PORT", "3000")
+    WAHA_API_URL: str = (
+        os.getenv("WAHA_API_URL") or f"http://{WAHA_HOST}:{WAHA_PORT}"
+    ).rstrip("/")
+    WAHA_API_KEY: str = os.getenv("WAHA_API_KEY", "")
+    WAHA_SESSION: str = os.getenv("WAHA_SESSION", "default")
+    WAHA_WEBHOOK_SECRET: str = os.getenv("WAHA_WEBHOOK_SECRET", "")
+
     WHATSAPP_ACCESS_TOKEN: str = os.getenv("WHATSAPP_ACCESS_TOKEN", "")
     WHATSAPP_PHONE_NUMBER_ID: str = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "")
     WHATSAPP_VERIFY_TOKEN: str = os.getenv("WHATSAPP_VERIFY_TOKEN", "")

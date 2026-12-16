@@ -133,6 +133,6 @@ async def test_send_report_to_all_per_recipient_tracking(monkeypatch):
                         AsyncMock(return_value=(True, "ok", "mid")))
     monkeypatch.setattr(whatsapp_bot, "_track_send", _forwarding_track)
     await whatsapp_bot.send_report_to_all("内容", report_type="日报")
-    recipients = [c.kwargs["recipient"] for c in
+    recipients = [c.kwargs["to_phone"] for c in
                   whatsapp_bot.send_template_message.call_args_list]
     assert recipients == ["13800000001"]

@@ -50,10 +50,77 @@ def get_llm_client():
 
 
 
+def _format_waha_chat_id(target: str) -> str:
+    """将手机号或群组 ID 规范化为 WAHA chatId 格式（如 8613800138000@c.us 或 xxx@g.us）。"""
+    raw = target.strip()
+    if "@" in raw:
+        return raw
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    return f"{digits}@c.us"
+
+
+async def _send_waha_text(to_phone: str, text: str) -> tuple[bool, str]:
+    """通过自托管 WAHA (WhatsApp HTTP API) 发送文本消息。返回 (success, message_id)。"""
+    if not effective_run():
+        logger.info("Dry run: WAHA text delivery skipped (%d characters)", len(text))
+        return False, ""
+    if not config.WAHA_API_URL:
+        logger.warning("WAHA_API_URL is not configured")
+        return False, ""
+    headers = {"Content-Type": "application/json"}
+    if config.WAHA_API_KEY:
+        headers["X-Api-Key"] = config.WAHA_API_KEY
+    payload = {
+        "session": config.WAHA_SESSION or "default",
+        "chatId": _format_waha_chat_id(to_phone),
+        "text": text,
+    }
+    url = f"{config.WAHA_API_URL.rstrip('/')}/api/sendText"
+    async with httpx.AsyncClient(timeout=30) as client:
+        try:
+            resp = await client.post(url, json=payload, headers=headers)
+            data = resp.json() if resp.content else {}
+            if 200 <= resp.status_code < 300:
+                raw_id = data.get("id", "")
+                if isinstance(raw_id, dict):
+                    msg_id = str(raw_id.get("_serialized") or raw_id.get("id") or "")
+                else:
+                    msg_id = str(raw_id or "")
+                logger.info("WAHA message sent to %s | id=%s", to_phone, msg_id)
+                return True, msg_id
+            logger.error("WAHA API error %s to %s: %s", resp.status_code, to_phone, resp.text[:300])
+            return False, ""
+        except Exception as e:
+            logger.error("Failed to send WAHA message to %s: %s", to_phone, e)
+            return False, ""
+
+
+async def send_waha_report(
+    to_phone: str,
+    report_content: str,
+    brief_type: str = "日报",
+    brief_date: str = "",
+) -> tuple[bool, str]:
+    """通过 WAHA 发送完整日报/周报（超长自动分段，无需 Meta 模板或 24h 窗口）。"""
+    header = f"📰 *拉美资讯{brief_type} · {brief_date}*\n\n" if brief_date else f"📰 *拉美资讯{brief_type}*\n\n"
+    chunks = _split_message(header + report_content, max_length=4000)
+    last_msg_id = ""
+    for i, chunk in enumerate(chunks):
+        ok, msg_id = await send_text_message(to_phone, chunk)
+        if not ok:
+            return False, last_msg_id
+        last_msg_id = msg_id or last_msg_id
+        if i + 1 < len(chunks):
+            await asyncio.sleep(0.5)
+    return True, last_msg_id
+
+
 async def send_text_message(to_phone: str, text: str) -> tuple[bool, str]:
     """发送文本消息到指定 WhatsApp 号码。返回 (success, message_id)。
     message_id 为 WhatsApp 返回的消息ID，仅在成功时非空。
     """
+    if config.WHATSAPP_PROVIDER == "waha":
+        return await _send_waha_text(to_phone, text)
     if not effective_run():
         logger.info("Dry run: text delivery skipped (%d characters)", len(text))
         return False, ""
@@ -271,16 +338,30 @@ async def send_report_to_all(report_content: str, report_type: str = "日报") -
 
     results = {"success": 0, "failed": 0, "per_recipient": []}
     for phone in config.TARGET_PHONE_NUMBERS:
-        ok, _, _ = await _track_send(
-            report_type=report_type,
-            report_date=today,
-            content=report_content,
-            recipient=phone,
-            send_func=send_template_message,
-            template_name="latam_daily_brief",
-            lang="zh_CN",
-            parameters=parameters,
-        )
+        if config.WHATSAPP_PROVIDER == "waha":
+            ok, _, _ = await _track_send(
+                report_type=report_type,
+                report_date=today,
+                content=report_content,
+                recipient=phone,
+                send_func=send_waha_report,
+                to_phone=phone,
+                report_content=report_content,
+                brief_type=report_type,
+                brief_date=today,
+            )
+        else:
+            ok, _, _ = await _track_send(
+                report_type=report_type,
+                report_date=today,
+                content=report_content,
+                recipient=phone,
+                send_func=send_template_message,
+                to_phone=phone,
+                template_name="latam_daily_brief",
+                lang="zh_CN",
+                parameters=parameters,
+            )
         if ok:
             results["success"] += 1
             results["per_recipient"].append({"phone": phone, "status": "accepted"})

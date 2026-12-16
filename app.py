@@ -223,6 +223,51 @@ async def receive_webhook(request: Request):
     return JSONResponse({"status": "ok"})
 
 
+@app.post("/webhook/waha")
+async def receive_waha_webhook(request: Request):
+    """接收自托管 WAHA 网关转发的 WhatsApp 消息（支持朋友回复「日报」或提问）"""
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > config.WEBHOOK_MAX_BYTES:
+            raise HTTPException(413, "Webhook payload too large.")
+    if not config.WAHA_WEBHOOK_SECRET:
+        raise HTTPException(503, "WAHA webhook is not configured.")
+    provided_secret = request.headers.get("x-webhook-secret", "")
+    if not provided_secret or not hmac.compare_digest(
+        provided_secret.encode(), config.WAHA_WEBHOOK_SECRET.encode()
+    ):
+        raise HTTPException(403, "Invalid WAHA webhook secret.")
+    try:
+        body = json.loads(raw)
+    except (ValueError, UnicodeError):
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Invalid webhook object.")
+    if body.get("event") not in (None, "message", "message.any"):
+        return JSONResponse({"status": "ignored"})
+    payload = body.get("payload")
+    if not isinstance(payload, dict) or payload.get("fromMe"):
+        return JSONResponse({"status": "ignored"})
+
+    sender_raw = str(payload.get("from") or "")
+    sender_plain = sender_raw.split("@", 1)[0]
+    if sender_raw not in config.TARGET_PHONE_NUMBERS and sender_plain not in config.TARGET_PHONE_NUMBERS:
+        return JSONResponse({"status": "ignored"})
+
+    text = payload.get("body")
+    if isinstance(text, str) and text.strip():
+        target_id = sender_raw if sender_raw in config.TARGET_PHONE_NUMBERS else sender_plain
+        try:
+            await enqueue_webhook(
+                [{"id": str(payload.get("id") or uuid.uuid4().hex), "phone": target_id, "text": text[:4000]}]
+            )
+        except QueueFullError:
+            raise HTTPException(503, "Webhook processing capacity reached.")
+    return JSONResponse({"status": "ok"})
+
+
 # ─────────────────────────────────────────────
 # 管理端点（可选，用于手动触发）
 # ─────────────────────────────────────────────
@@ -348,8 +393,8 @@ async def send_test_message(phone: str, message: str):
     if not _effective_run():
         logger.info("Dry run: message send skipped (DRY_RUN)")
         return {"status": "dry_run", "notes": "message send disabled while DRY_RUN is active"}
-    ok = await send_text_message(phone, message)
-    return {"status": "ok" if ok else "failed"}
+    ok, msg_id = await send_text_message(phone, message)
+    return {"status": "ok" if ok else "failed", "message_id": msg_id}
 
 
 app.include_router(admin)
