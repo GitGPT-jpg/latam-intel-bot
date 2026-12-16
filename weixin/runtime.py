@@ -12,8 +12,8 @@ import aiohttp
 
 from briefing_chat import digest, stories
 from config import config
-from report_store import get_report_bundle
 from weixin import live, state
+from weixin.reports import get_report_bundle
 from weixin.chat import reply
 from weixin.ilink import Account, Client, ProtocolError, Rejected, SessionExpired
 
@@ -185,7 +185,7 @@ async def push_daily(date):
     """Shared by the scheduler and manual trigger. Never regenerate or send stale data."""
     if not live() or date != datetime.now(ZoneInfo(config.TIMEZONE)).date().isoformat():
         return {}
-    bundle = await get_report_bundle(date, read_only=True)
+    bundle = await get_report_bundle(date)
     if not bundle or not publishable(bundle):
         return {"no_data": True}
     ids = [r["id"] for r in await state.readers() if r["subscribed"]]

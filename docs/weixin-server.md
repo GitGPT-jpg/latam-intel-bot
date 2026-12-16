@@ -32,6 +32,23 @@ python3 deploy/weixin_server.py prepare --db /完整路径/latam_intel.db
 
 准备命令还会检查微信两个域名。出现 403 或超时可用 `python3 deploy/weixin_server.py check` 复查。域名可达不能证明账号具备绑定资格。准备阶段不申请二维码、不绑定读者，也不安装后台服务。
 
+### 原库没有读取权限或提示 WAL/SHM 错误
+
+如果原服务支持 `GET /api/briefings/latest`，可以在首次准备时通过本机接口读取已发布的日报。之前的数据库检查未通过时也可直接使用下面的命令。将 8000 替换为原日报服务实际使用的端口。
+
+```bash
+cd "$HOME/latam-weixin"
+python3 deploy/weixin_server.py prepare --local-api 8000
+```
+
+微信进程仅对 127.0.0.1 发起健康检查和日报查询，不跟随跳转，不访问管理接口，不需要读取原库或 .env。原服务应保持运行。看到「本机日报接口可读」后核对日期。若提示没有分条日报 API，旧版服务可能只支持数据库方式。请不要把数据库目录设为公开可写，或在服务写入期间将 SQLite 库标为不可变。
+
+首次检查成功后，脚本会记住所选来源，不会在后台切换来源。如果日报来源检查失败，仍可独立测试微信连通性。
+
+```bash
+PYTHON_DOTENV_DISABLED=1 data/weixin-server/venv/bin/python -m weixin check --network
+```
+
 ## 3. 绑定并验证
 
 使用可信且不记录二维码和 PIN 的交互终端。在远程连接有录屏或会话审计时，应先确认记录的可见范围。不要通过无人值守的云助手命令、CI、公共日志或聊天消息收集二维码与验证码。

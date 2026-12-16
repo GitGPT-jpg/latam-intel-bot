@@ -25,6 +25,7 @@ class Config:
     # --- Personal Weixin ClawBot ---
     WEIXIN_ENABLED: bool = os.getenv("WEIXIN_ENABLED", "false").lower() == "true"
     WEIXIN_STATE_DIR: str = os.getenv("WEIXIN_STATE_DIR", "./data/weixin")
+    WEIXIN_LOCAL_API_PORT: str = os.getenv("WEIXIN_LOCAL_API_PORT", "")
     WEIXIN_AI_DAILY_LIMIT: int = max(0, int(os.getenv("WEIXIN_AI_DAILY_LIMIT", "10")))
     # Set only by the standalone worker in this process, never by the web scheduler.
     WEIXIN_WATCH_REPORTS: bool = False

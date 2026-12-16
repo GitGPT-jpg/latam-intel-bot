@@ -15,11 +15,20 @@ SOURCE = PRIVATE / "report-path"
 UNIT = "latam-weixin.service"
 
 
-def find_source(explicit):
+def find_source(explicit, local_api=None):
+    if (ROOT / ".env").exists():
+        raise SystemExit("请在单独的新目录部署微信，原项目目录和 .env 保持不变。")
+    if local_api is not None:
+        if not 1 <= local_api <= 65535:
+            raise SystemExit("本机日报 API 的端口应为 1 至 65535。")
+        return f"local-api:{local_api}"
     if explicit:
         paths = [Path(explicit).expanduser()]
     elif SOURCE.exists():
-        paths = [Path(SOURCE.read_text().strip())]
+        saved = SOURCE.read_text().strip()
+        if saved.startswith("local-api:"):
+            return saved
+        paths = [Path(saved)]
     else:
         roots = [Path("/opt/latam-intel-bot"), Path.home() / "latam-intel-bot"]
         if shutil.which("systemctl"):
@@ -37,7 +46,7 @@ def find_source(explicit):
     if len(matches) != 1:
         raise SystemExit("没有唯一的原日报库，请用 prepare --db /完整路径/latam_intel.db 指定。")
     db = matches.pop()
-    if db.is_relative_to(ROOT) or (ROOT / ".env").exists():
+    if db.is_relative_to(ROOT):
         raise SystemExit("请在单独的新目录部署微信，原项目目录和 .env 保持不变。")
     if any(c in str(db) for c in "\r\n"):
         raise SystemExit("数据库路径含换行符。")
@@ -52,6 +61,11 @@ def environment(db):
         if k in {"PATH", "HOME", "LANG", "LC_ALL", "TERM", "SSL_CERT_FILE", "SSL_CERT_DIR"}
         or k.lower() in {"https_proxy", "http_proxy", "no_proxy"}
     }
+    port = ""
+    if str(db).startswith("local-api:"):
+        port = str(db).partition(":")[2]
+        if not re.fullmatch("[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
+            raise SystemExit("已保存的本机日报端口无效。")
     return dict(
         env,
         PYTHON_DOTENV_DISABLED="1",
@@ -59,7 +73,8 @@ def environment(db):
         PYTHONNOUSERSITE="1",
         PYTHONDONTWRITEBYTECODE="1",
         WEIXIN_STATE_DIR=str(PRIVATE / "readers"),
-        DATABASE_PATH=str(db),
+        DATABASE_PATH="" if port else str(db),
+        WEIXIN_LOCAL_API_PORT=port,
         SCHEDULER_ENABLED="false",
         WEIXIN_ENABLED="true",
         DRY_RUN="false",
@@ -168,7 +183,11 @@ def main():
     parser = argparse.ArgumentParser(description="拉美日报 · 独立微信服务")
     actions = parser.add_subparsers(dest="action", required=True)
     setup = actions.add_parser("prepare", help="安装独立环境，只读检查日报库，测试微信连通性")
-    setup.add_argument("--db", help="原服务器的日报 SQLite 文件路径")
+    source = setup.add_mutually_exclusive_group()
+    source.add_argument("--db", help="原服务器的日报 SQLite 文件路径")
+    source.add_argument(
+        "--local-api", type=int, metavar="PORT", help="通过原机 127.0.0.1 的日报接口读取"
+    )
     for name in ("check", "list", "run", "enable", "disable"):
         actions.add_parser(name)
     bind = actions.add_parser("bind", help="在可信交互终端内扫码")
@@ -183,10 +202,10 @@ def main():
     if os.geteuid() == 0 and (ROOT.stat().st_uid != 0 or ROOT.stat().st_mode & 0o022):
         raise SystemExit("请使用独立目录的所有者执行，并关闭目录的组写入和公共写入权限。")
     if args.action == "prepare":
-        prepare(find_source(args.db))
+        prepare(find_source(args.db, args.local_api))
     if not SOURCE.is_file() or not PYTHON.is_file():
         raise SystemExit("请先运行 prepare。")
-    db = Path(SOURCE.read_text().strip())
+    db = SOURCE.read_text().strip()
     if args.action == "enable":
         subprocess.run(
             [str(PYTHON), "-m", "weixin", "check", "--database"],
@@ -215,5 +234,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except subprocess.CalledProcessError as exc:
+        if exc.cmd[1:4] == ["-m", "weixin", "check"]:
+            sys.exit("日报来源检查未通过，未启动服务。")
+        sys.exit(f"部署步骤未完成（退出码 {exc.returncode}），请检查上方报错。")
     except (OSError, subprocess.SubprocessError) as exc:
         sys.exit(f"部署步骤未完成（{type(exc).__name__}），请检查上方报错和目录权限。")

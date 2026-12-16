@@ -11,9 +11,9 @@ from pathlib import Path
 
 import database
 from config import config
-from report_store import get_report_bundle
 from weixin import live, runtime, state
 from weixin.ilink import ProtocolError
+from weixin.reports import get_report_bundle
 
 log = logging.getLogger(__name__)
 
@@ -21,24 +21,41 @@ log = logging.getLogger(__name__)
 async def inspect_database():
     """Validate the publisher before touching any reader state or contacting Weixin."""
     path = Path(database.DB_PATH).expanduser()
-    if not path.is_file():
-        raise ProtocolError("未找到原日报数据库。请核对 DATABASE_PATH，不会创建空库。")
-    friends = state.directory() / "friends.db"
-    if friends.exists() and friends.samefile(path):
-        raise ProtocolError("微信数据目录与日报库冲突，请分开保存。")
+    label = "本机日报接口" if config.WEIXIN_LOCAL_API_PORT else "日报库"
+    if not config.WEIXIN_LOCAL_API_PORT:
+        if not path.is_file():
+            raise ProtocolError("未找到原日报数据库。请核对 DATABASE_PATH，不会创建空库。")
+        friends = state.directory() / "friends.db"
+        if friends.exists() and friends.samefile(path):
+            raise ProtocolError("微信数据目录与日报库冲突，请分开保存。")
+        if not os.access(path, os.R_OK):
+            raise ProtocolError("当前用户没有日报文件读取权限。可改用本机日报接口。")
     try:
-        bundle = await get_report_bundle(read_only=True)
+        bundle = await get_report_bundle()
         if bundle:
             date.fromisoformat(bundle["report_date"])
             if not isinstance(bundle["content"], str) or not bundle["created_at"]:
                 raise ValueError
-    except (OSError, sqlite3.Error, KeyError, TypeError, ValueError) as exc:
-        raise ProtocolError("无法只读打开日报库，或表结构不兼容。请核对文件和权限。") from exc
+    except sqlite3.OperationalError as exc:
+        reason = str(exc).lower()
+        if "readonly" in reason or "read-only" in reason:
+            raise ProtocolError(
+                "SQLite 只读失败，请检查 WAL/SHM 辅助文件或改用本机日报接口。"
+            ) from exc
+        if "no such table" in reason or "no such column" in reason:
+            raise ProtocolError("原库缺少日报表或字段，请核对数据库路径和版本。") from exc
+        if "locked" in reason or "busy" in reason:
+            raise ProtocolError("日报库正忙，请稍后重试。") from exc
+        raise ProtocolError("无法只读打开日报库，请检查文件、目录和 WAL/SHM 权限。") from exc
+    except (OSError, sqlite3.Error) as exc:
+        raise ProtocolError("无法只读打开日报库，请检查 SQLite 文件格式和完整性。") from exc
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ProtocolError("日报记录格式不兼容，请核对日期和已保存的日报内容。") from exc
     if not bundle:
-        print("日报库可读，暂无日报。", flush=True)
+        print(f"{label}可读，暂无日报。", flush=True)
     else:
         kind = "分条日报" if bundle["briefing"] is not None else "旧版文字日报"
-        print(f"日报库可读 · 最新一期 {bundle['report_date']} · {kind}", flush=True)
+        print(f"{label}可读 · 最新一期 {bundle['report_date']} · {kind}", flush=True)
     return bundle
 
 
@@ -61,7 +78,7 @@ def edition(bundle):
 
 
 async def check_new(previous):
-    latest = await get_report_bundle(read_only=True)
+    latest = await get_report_bundle()
     current = edition(latest)
     if current and current != previous:
         await runtime.push_daily(latest["report_date"])
@@ -75,7 +92,7 @@ async def watch(previous):
         await asyncio.sleep(30)
         try:
             previous = await check_new(previous)
-        except (sqlite3.Error, OSError, ValueError) as exc:
+        except (sqlite3.Error, OSError, ValueError, ProtocolError) as exc:
             log.warning("Weixin report check unavailable (%s)", type(exc).__name__)
 
 

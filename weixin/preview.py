@@ -17,12 +17,19 @@ from weixin.ilink import Account, ORIGIN, VERIFY
 
 async def demo(questions):
     """Exercise real reader commands in a disposable, separate pair of databases."""
-    original = (database.DB_PATH, config.WEIXIN_STATE_DIR, config.DRY_RUN, config.DEEPSEEK_API_KEY)
+    original = (
+        database.DB_PATH,
+        config.WEIXIN_STATE_DIR,
+        config.DRY_RUN,
+        config.DEEPSEEK_API_KEY,
+        config.WEIXIN_LOCAL_API_PORT,
+    )
     with tempfile.TemporaryDirectory() as temp:
         try:
             database.DB_PATH = str(Path(temp) / "sample.db")
             config.WEIXIN_STATE_DIR = str(Path(temp) / "private")
             config.DRY_RUN, config.DEEPSEEK_API_KEY = True, ""
+            config.WEIXIN_LOCAL_API_PORT = ""
             await database.init_db()
             await state.init()
             fid = await state.add("demo", Account("example-bot", "example-reader", "offline"))
@@ -61,9 +68,13 @@ async def demo(questions):
                     await state.update(fid, shown=shown)
                 print(f"\n你 › {message}\n助手 › {answer}")
         finally:
-            (database.DB_PATH, config.WEIXIN_STATE_DIR, config.DRY_RUN, config.DEEPSEEK_API_KEY) = (
-                original
-            )
+            (
+                database.DB_PATH,
+                config.WEIXIN_STATE_DIR,
+                config.DRY_RUN,
+                config.DEEPSEEK_API_KEY,
+                config.WEIXIN_LOCAL_API_PORT,
+            ) = original
 
 
 async def check():

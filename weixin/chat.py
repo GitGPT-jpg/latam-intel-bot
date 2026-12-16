@@ -7,8 +7,8 @@ from zoneinfo import ZoneInfo
 
 import briefing_chat as chat
 from config import config
-from report_store import get_report_bundle
 from weixin import live, state
+from weixin.reports import get_report_bundle
 
 
 async def reply(friend, text):
@@ -73,7 +73,7 @@ async def reply(friend, text):
     elif cmd in {"今天", "今日", "今天的日报"}:
         selected = today.isoformat()
     if cmd in {"日报", "最新", "最新日报", "全部", "报告", "今日要闻"} or selected:
-        bundle = await get_report_bundle(selected, read_only=True)
+        bundle = await get_report_bundle(selected)
         if not bundle:
             return (
                 f"{selected} 暂无日报，发「最新」看最近一期。" if selected else chat.NO_DATA
@@ -81,7 +81,7 @@ async def reply(friend, text):
         return chat.digest(bundle, "" if cmd == "全部" else friend["focus"]), bundle["report_date"]
 
     # Follow-up numbers refer to the last report this reader saw, even after midnight.
-    bundle = await get_report_bundle(friend["shown"] or None, read_only=True)
+    bundle = await get_report_bundle(friend["shown"] or None)
     if not bundle:
         return chat.NO_DATA, ""
     shown = bundle["report_date"]
