@@ -212,3 +212,70 @@ async def test_unconfirmed_is_never_accepted(live, body, code, error, monkeypatc
     with pytest.raises(error) as exc:
         await ilink.Client(http).send(ilink.Account("b", "u", "secret"), "ctx", "id", "hi")
     assert "private" not in str(exc.value)
+
+
+async def test_image_upload_and_separate_wire_request(live):
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    from cryptography.hazmat.primitives.padding import PKCS7
+
+    http = Mock()
+    cdn = Response(b"")
+    cdn.headers = {"x-encrypted-param": "response-param"}
+    http.request.side_effect = [
+        Response(b'{"ret":0,"upload_param":"some+value/="}'),
+        cdn,
+        Response(b'{"ret":0}'),
+    ]
+    client = ilink.Client(http)
+    account = ilink.Account("bot", "owner", "fake-only")
+    image = b"\xff\xd8" + b"test" * 32
+    item = await client.upload_image(account, image)
+    await client.send_image(account, "ctx", "img-1", item)
+    geturl, upload, send = http.request.call_args_list
+    ticket = geturl.kwargs["json"]
+    assert geturl.args[1].endswith("/getuploadurl")
+    assert ticket["to_user_id"] == "owner" and ticket["media_type"] == 1
+    assert ticket["rawsize"] == len(image) and ticket["no_need_thumb"]
+    assert upload.kwargs["headers"] == {"Content-Type": "application/octet-stream"}
+    assert upload.kwargs["allow_redirects"] is False
+    assert upload.args[1].host == "novac2c.cdn.weixin.qq.com"
+    assert upload.args[1].query["encrypted_query_param"] == "some+value/="
+    assert ticket["filesize"] == len(upload.kwargs["data"]) == item["image_item"]["mid_size"]
+    key = bytes.fromhex(ticket["aeskey"])
+    cipher = Cipher(algorithms.AES128(key), modes.ECB()).decryptor()
+    raw = cipher.update(upload.kwargs["data"]) + cipher.finalize()
+    unpad = PKCS7(128).unpadder()
+    assert unpad.update(raw) + unpad.finalize() == image
+    msg = send.kwargs["json"]["msg"]
+    assert msg["item_list"] == [item] and msg["context_token"] == "ctx"
+    assert item["type"] == 2
+    media = item["image_item"]["media"]
+    assert base64.b64decode(media["aes_key"]).decode() == ticket["aeskey"]
+    assert media["encrypt_query_param"] == "response-param" and media["encrypt_type"] == 1
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "https://evil.example/upload",
+        "https://novac2c.cdn.weixin.qq.com.evil.example/",
+        "http://novac2c.cdn.weixin.qq.com/x",
+        "https://x@novac2c.cdn.weixin.qq.com/upload",
+        "https://127.0.0.1/x",
+        "https://novac2c.cdn.weixin.qq.com:444/x",
+    ],
+)
+async def test_media_never_sends_bytes_to_unknown_hosts(live, bad):
+    client = ilink.Client(Mock())
+    client._post = AsyncMock(return_value={"upload_full_url": bad})
+    with pytest.raises(ilink.ProtocolError):
+        await client.upload_image(ilink.Account("b", "o", "fake"), b"\xff\xd8testing")
+    client.http.request.assert_not_called()
+
+
+async def test_media_obeys_dry_run(live, monkeypatch):
+    monkeypatch.setattr(config, "DRY_RUN", True)
+    client = ilink.Client(Mock())
+    with pytest.raises(ilink.ProtocolError):
+        await client.upload_image(ilink.Account("b", "o", "fake"), b"\xff\xd8testing")
+    client.http.request.assert_not_called()

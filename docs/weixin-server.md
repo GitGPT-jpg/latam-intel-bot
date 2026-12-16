@@ -66,7 +66,7 @@ python3 deploy/weixin_server.py bind friend01
 python3 deploy/weixin_server.py run
 ```
 
-在微信 ClawBot 依次发送「帮助」「日报」，核对最新日期。分条日报再发「来源 1」。在终端按 Ctrl+C 结束试运行。默认没有订阅，读者主动发送「订阅」后才有机会收到后续新报。发「退订」随时关闭。
+在微信 ClawBot 依次发送「帮助」「日报」，核对最新日期、链接及要闻图卡。分条日报再发「来源 1」「图片 1」。在终端按 Ctrl+C 结束试运行。默认没有订阅，读者主动发送「订阅」后才有机会收到后续新报。发「退订」随时关闭。
 
 ## 4. 长期运行和停用
 
@@ -88,3 +88,21 @@ python3 deploy/weixin_server.py disable
 ```
 
 只撤销某一位朋友时运行 `python3 deploy/weixin_server.py revoke friend01 --confirm`。这会删除该朋友的本地授权和偏好，请对方也在微信侧解绑。
+
+## 5. 升级已有的微信用户服务
+
+使用原来的普通账号和安装目录。下例升级到微信分支最新版。若已核对具体版本，可将 FETCH_HEAD 替换成对应的提交号。
+
+```bash
+cd "$HOME/latam-weixin" &&
+git fetch -q origin codex/weixin-clawbot &&
+git checkout -q --detach FETCH_HEAD &&
+python3 deploy/weixin_server.py prepare &&
+systemctl --user restart latam-weixin &&
+systemctl --user is-active latam-weixin &&
+python3 deploy/weixin_server.py list
+```
+
+准备命令沿用已保存的日报来源，安装图片依赖。只重启微信服务，保留原来的绑定、关注和订阅，无需重新扫码。若准备失败，后续重启会自动跳过。不要删除 data/weixin-server。
+
+看到 active 后在微信发「日报」。若文字正常但没收到图片，发「图片 1」，再运行 `python3 deploy/weixin_server.py list` 查看最近图卡状态。仅检查微信域名连通性无法验证上传权限。详细命令和状态含义见[个人微信指南](weixin.md)。

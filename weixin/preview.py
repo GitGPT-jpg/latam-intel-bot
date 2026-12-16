@@ -1,5 +1,6 @@
 """Offline sample conversation and an optional credential-free connectivity check."""
 
+import asyncio
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +14,35 @@ from report_store import save_report_bundle
 from weixin import state
 from weixin.chat import reply
 from weixin.ilink import Account, ORIGIN, VERIFY
+
+
+async def check_edition(bundle):
+    """Exercise the installed renderer with the real report, without sending or saving it."""
+    from weixin.edition import Edition, build
+
+    try:
+        edition = build(bundle)
+        if not isinstance(edition, Edition) or not edition.cover:
+            return
+        links = sum(
+            line.startswith(("https://", "http://"))
+            for page in edition.pages
+            for line in page.splitlines()
+        )
+        print(
+            f"微信排版 · {len(edition.ids)} 条 · {links} 个链接 · {len(edition.pages)} 页",
+            flush=True,
+        )
+    except Exception as exc:
+        print(f"本期排版检查失败（{type(exc).__name__}）。请核对日报格式。", flush=True)
+        return
+    try:
+        from weixin.card import render
+
+        jpeg = await asyncio.to_thread(render, edition)
+        print(f"本机图卡已生成 · {len(jpeg) // 1024} KB · 未上传或发送", flush=True)
+    except Exception as exc:
+        print(f"本机图卡生成失败（{type(exc).__name__}），仍可发送文字。", flush=True)
 
 
 async def demo(questions):

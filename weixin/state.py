@@ -28,6 +28,11 @@ CREATE TABLE IF NOT EXISTS events (
     event TEXT NOT NULL, created INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'uncertain',
     PRIMARY KEY (friend, event)
 );
+CREATE TABLE IF NOT EXISTS reading (
+    friend INTEGER PRIMARY KEY REFERENCES friends(id) ON DELETE CASCADE,
+    images INTEGER NOT NULL DEFAULT 1, bookmark TEXT NOT NULL DEFAULT '',
+    card_status TEXT NOT NULL DEFAULT ''
+);
 """
 
 
@@ -90,6 +95,7 @@ async def readers():
     async with connection() as db:
         return await db.execute_fetchall(
             """SELECT id,alias,subscribed,last_seen,
+                (SELECT card_status FROM reading WHERE friend=friends.id) AS last_card,
                 (SELECT status FROM events WHERE friend=friends.id AND event LIKE 'daily:%'
                  ORDER BY created DESC LIMIT 1) AS last_daily
                FROM friends ORDER BY id"""
@@ -98,8 +104,43 @@ async def readers():
 
 async def get(fid):
     async with connection() as db:
-        rows = await db.execute_fetchall("SELECT * FROM friends WHERE id=?", (fid,))
+        rows = await db.execute_fetchall(
+            """SELECT f.*, coalesce(r.images,1) AS images, coalesce(r.bookmark,'') AS bookmark
+               FROM friends f LEFT JOIN reading r ON f.id=r.friend WHERE f.id=?""",
+            (fid,),
+        )
         return rows[0] if rows else None
+
+
+async def set_images(fid, enabled):
+    async with connection(write=True) as db:
+        await db.execute(
+            """INSERT INTO reading(friend,images) VALUES (?,?)
+               ON CONFLICT(friend) DO UPDATE SET images=excluded.images""",
+            (fid, int(enabled)),
+        )
+
+
+async def record_card(fid, status):
+    async with connection(write=True) as db:
+        await db.execute(
+            """INSERT INTO reading(friend,card_status) SELECT id,? FROM friends WHERE id=?
+               ON CONFLICT(friend) DO UPDATE SET card_status=excluded.card_status""",
+            (status, fid),
+        )
+
+
+async def claim_extra(fid, context, daily_focus=None):
+    """Count every additional page or image against the current interaction."""
+    now = int(time.time())
+    async with connection(write=True) as db:
+        changed = await db.execute(
+            """UPDATE friends SET sent=sent+1 WHERE id=? AND context=? AND sent<10
+               AND ?-last_seen BETWEEN 0 AND 86399
+               AND (? IS NULL OR (subscribed=1 AND focus=?))""",
+            (fid, context, now, daily_focus, daily_focus),
+        )
+        return changed.rowcount == 1
 
 
 async def update(fid, **values):
@@ -162,10 +203,16 @@ async def claim(fid, event, *, incoming=None, focus=None):
         return context, "latam-" + secrets.token_hex(16)
 
 
-async def finish(fid, event, status, shown=""):
+async def finish(fid, event, status, shown="", bookmark=""):
     async with connection(write=True) as db:
         await db.execute(
             "UPDATE events SET status=? WHERE friend=? AND event=?", (status, fid, event)
         )
         if shown and status == "accepted":
-            await db.execute("UPDATE friends SET shown=? WHERE id=?", (shown, fid))
+            updated = await db.execute("UPDATE friends SET shown=? WHERE id=?", (shown, fid))
+            if updated.rowcount:
+                await db.execute(
+                    """INSERT INTO reading(friend,bookmark) VALUES (?,?)
+                       ON CONFLICT(friend) DO UPDATE SET bookmark=excluded.bookmark""",
+                    (fid, bookmark),
+                )

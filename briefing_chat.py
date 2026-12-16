@@ -16,10 +16,28 @@ COUNTRIES = {
     "哥伦比亚": ("co", "colombia"),
     "委内瑞拉": ("ve", "venezuela"),
     "厄瓜多尔": ("ec", "ecuador"),
+    "古巴": ("cu", "cuba"),
+    "乌拉圭": ("uy", "uruguay"),
+    "巴拉圭": ("py", "paraguay"),
+    "巴拿马": ("pa", "panama", "panamá"),
+    "玻利维亚": ("bo", "bolivia"),
+    "哥斯达黎加": ("cr", "costa rica"),
+    "多米尼加": ("do", "dominican republic"),
+    "危地马拉": ("gt", "guatemala"),
+    "洪都拉斯": ("hn", "honduras"),
+    "尼加拉瓜": ("ni", "nicaragua"),
+    "萨尔瓦多": ("sv", "el salvador"),
+    "海地": ("ht", "haiti", "haití"),
+    "牙买加": ("jm", "jamaica"),
 }
 HELP = (
-    "你好，我是拉美日报助手。发「日报」看最新一期，「昨天」或日期查往期。\n"
-    "「详情 2」「来源 2」展开第 2 条。发「巴西」查本期相关消息。\n"
+    "拉美日报 · 使用指南\n"
+    "「日报」看要闻、影响和原文。「全文」读完整分析，「目录」只看标题。\n"
+    "「详情 2」「来源 2」「图片 2」看单条报道。「原文」列出本期链接。\n"
+    "「下一页」「第2页」翻页。「昨天」或 YYYY-MM-DD 查往期。\n"
+    "「风险」看中高风险和待评估事项。「搜索 关税」或「巴西」查本期内容。\n"
+    "「周报」从近七天日报中每天选一条。\n"
+    "「纯文字」「图文」切换模式。「图卡」单独获取本期图片。\n"
     "「关注 巴西 墨西哥」筛选日报，「取消关注」恢复全部。\n"
     "「订阅」「退订」控制定时推送。微信互动窗口过期后，发消息可重新激活。\n"
     "「开启AI」同意将问题、上一轮问答和本期资料交给配置的模型处理。"
@@ -43,7 +61,15 @@ def matches(story, terms):
     text = " ".join(
         [country, story["title"], story.get("topic", ""), *story.get("facts", [])]
     ).casefold()
-    return any(term.casefold() in text or country in COUNTRIES.get(term, ()) for term in terms)
+    return any(
+        term.casefold() in text
+        or country in COUNTRIES.get(term, ())
+        or any(
+            len(alias) > 2 and re.search(r"(?<![a-z])" + re.escape(alias) + r"(?![a-z])", text)
+            for alias in COUNTRIES.get(term, ())
+        )
+        for term in terms
+    )
 
 
 def digest(bundle, focus=""):
@@ -51,8 +77,10 @@ def digest(bundle, focus=""):
         return NO_DATA
     heading = f"拉美日报 · {bundle['report_date']}"
     if not bundle.get("briefing"):
-        return heading + "\n旧版文字摘要，未保存分条来源。\n" + _short(
-            bundle.get("content") or bundle.get("summary") or "", 1200
+        return (
+            heading
+            + "\n旧版文字摘要，未保存分条来源。\n"
+            + _short(bundle.get("content") or bundle.get("summary") or "", 1200)
         )
     items = stories(bundle)
     if not items:

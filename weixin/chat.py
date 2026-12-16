@@ -8,10 +8,48 @@ from zoneinfo import ZoneInfo
 import briefing_chat as chat
 from config import config
 from weixin import live, state
+from weixin.edition import Edition, build, clean, references, resume
 from weixin.reports import get_report_bundle
 
 
+async def _week(today, focus):
+    days = [(today - timedelta(days=i)).isoformat() for i in range(7)]
+    editions = await asyncio.gather(
+        *(get_report_bundle(day) for day in days), return_exceptions=True
+    )
+    entries = []
+    for day, bundle in zip(days, editions):
+        if not isinstance(bundle, dict):
+            continue
+        for story in chat.stories(bundle):
+            if focus and not chat.matches(story, focus.split()):
+                continue
+            title = clean(story.get("title"), 105)
+            refs = references(bundle, story)
+            url = refs[0][2] if refs else ""
+            label = " · 摘录" if bundle.get("quality", {}).get("mode") == "extractive" else ""
+            line = f"{day}{label}\n{title}"
+            if url and len(url) <= 320:
+                line += "\n" + url
+            entries.append(line)
+            break
+    if not entries:
+        return "近七日未找到可读的匹配条目。发「日报」查最近一期。"
+    return (
+        f"拉美七日回顾 · {days[-1]} 至 {days[0]}\n"
+        f"从 {len(entries)} 期日报各选一条。发送日期查看当期详情及来源。\n\n" + "\n\n".join(entries)
+    )
+
+
 async def reply(friend, text):
+    """Text projection for the offline CLI and callers without a media adapter."""
+    result, day = await compose(friend, text)
+    if isinstance(result, Edition):
+        return "\n\n".join(result.text(i) for i in range(result.start, len(result.pages))), day
+    return result, day
+
+
+async def compose(friend, text):
     fid = friend["id"]
     cmd = text.strip().lower().rstrip("？。！!?")
     if re.fullmatch(
@@ -26,6 +64,14 @@ async def reply(friend, text):
         return chat.HELP, ""
     if cmd in {"帮助", "菜单", "你好", "hi", "hello", "help", "开始"}:
         return chat.HELP, ""
+    if cmd in {"周报", "本周", "七日回顾", "最近一周", "近七天"}:
+        return await _week(today, friend["focus"]), ""
+    if cmd in {"纯文字", "关闭图片", "图文", "开启图片"}:
+        enabled = cmd in {"图文", "开启图片"}
+        await state.set_images(fid, enabled)
+        return (
+            "已开启图文日报。发「日报」查看。" if enabled else "已切换纯文字。发「图文」可恢复。"
+        ), ""
     if cmd in {"订阅", "订阅日报", "退订", "取消订阅", "停止推送"}:
         enable = cmd.startswith("订阅")
         await state.update(fid, subscribed=int(enable))
@@ -72,28 +118,85 @@ async def reply(friend, text):
         selected = cmd
     elif cmd in {"今天", "今日", "今天的日报"}:
         selected = today.isoformat()
-    if cmd in {"日报", "最新", "最新日报", "全部", "报告", "今日要闻"} or selected:
+    if (
+        cmd
+        in {
+            "日报",
+            "最新",
+            "最新日报",
+            "全部",
+            "报告",
+            "今日要闻",
+            "发报告",
+            "发送",
+            "send",
+            "report",
+        }
+        or selected
+    ):
         bundle = await get_report_bundle(selected)
         if not bundle:
             return (
                 f"{selected} 暂无日报，发「最新」看最近一期。" if selected else chat.NO_DATA
             ), ""
-        return chat.digest(bundle, "" if cmd == "全部" else friend["focus"]), bundle["report_date"]
+        return build(bundle, "" if cmd == "全部" else friend["focus"]), bundle["report_date"]
 
     # Follow-up numbers refer to the last report this reader saw, even after midnight.
     bundle = await get_report_bundle(friend["shown"] or None)
     if not bundle:
         return chat.NO_DATA, ""
     shown = bundle["report_date"]
-    if (
-        cmd in chat.COUNTRIES
-        or re.fullmatch(r"(详情|来源|原文|第)?\s*\d{1,2}\s*条?", cmd)
-        or not chat.stories(bundle)
-    ):
+    page = re.fullmatch(r"第?\s*([1-9]\d{0,3})\s*页", cmd)
+    if cmd in {"下一页", "继续", "下页"} or page:
+        bookmark = friend["bookmark"] if "bookmark" in friend.keys() else ""
+        return resume(bundle, bookmark, int(page[1]) if page else None), shown
+    modes = {
+        "全文": "full",
+        "完整日报": "full",
+        "日报全文": "full",
+        "完整版": "full",
+        "原文": "links",
+        "链接": "links",
+        "来源": "links",
+        "原文链接": "links",
+        "目录": "index",
+        "速览": "index",
+        "风险": "risk",
+        "风险预警": "risk",
+        "图卡": "card",
+        "图片": "card",
+        "头图": "card",
+        "海报": "card",
+    }
+    if cmd in modes:
+        focus = "" if cmd == "目录" else friend["focus"]
+        return build(bundle, focus, mode=modes[cmd]), shown
+    item = re.fullmatch(r"(详情|来源|原文|链接|图卡|图片|海报|第)?\s*(\d{1,2})\s*条?", cmd)
+    if item and chat.stories(bundle):
+        mode = {
+            "来源": "links",
+            "原文": "links",
+            "链接": "links",
+            "图卡": "card",
+            "图片": "card",
+            "海报": "card",
+        }.get(item[1], "detail")
+        return build(bundle, mode=mode, ids=[int(item[2])]), shown
+    if cmd in chat.COUNTRIES:
+        return build(bundle, cmd, mode="search"), shown
+    if cmd.startswith("搜索"):
+        term = cmd[2:].strip()
+        if not 1 <= len(term) <= 64:
+            return "请发送简短关键词，例如「搜索 关税」。", ""
+        return build(bundle, term, mode="search"), shown
+    if not chat.stories(bundle):
         return chat.local_answer(bundle, cmd), shown
     fallback = chat.local_answer(bundle, text)
     if not friend["ai"]:
-        return fallback + "\n如需 AI 追问，发「帮助」查看数据使用说明。", shown
+        terms = [cn for cn in chat.COUNTRIES if cn in text] or [text.strip()]
+        if any(chat.matches(s, terms) for s in chat.stories(bundle)):
+            return build(bundle, " ".join(terms), mode="search"), shown
+        return fallback + "\n发「搜索 关税」查关键词，或发「帮助」看全部用法。", shown
     if not live() or not config.DEEPSEEK_API_KEY:
         return fallback, shown
     if not await state.take_ai_slot(fid, today.isoformat()):

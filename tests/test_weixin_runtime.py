@@ -466,6 +466,8 @@ async def test_refuse_static_or_empty_storage(monkeypatch, unsafe):
 
 
 async def test_wire_and_database_roundtrip_with_two_reader_batches(env):
+    # A text-only reader should still make exactly the original four calls.
+    await state.set_images(1, False)
     client = Client(None)
     client.request = AsyncMock(
         side_effect=[
@@ -489,3 +491,143 @@ async def test_wire_and_database_roundtrip_with_two_reader_batches(env):
         assert (await state.get(n))["cursor"] == f"p{n}"
         expected = "港口分流" if n == 1 else "https://example.org/2"
         assert expected in msg["item_list"][0]["text_item"]["text"]
+
+
+class RichBot(MockBot):
+    def __init__(self):
+        super().__init__()
+        self.upload_image = AsyncMock(return_value={"type": 2, "image_item": {}})
+        self.send_image = AsyncMock()
+
+
+async def test_default_card_follows_text_replay_and_optout(env):
+    bot = RichBot()
+    replies = await bot.exchange(1, "日报")
+    assert "https://example.org/1" in replies[0] and "https://example.org/2" in replies[0]
+    assert "尚未生效" in replies[0] and "未经核实" in replies[0]
+    assert bot.send_image.await_count == 1
+    assert bot.upload_image.await_args.args[1].startswith(b"\xff\xd8")
+    assert bot.send_image.await_args.args[0].owner == "owner1"
+    assert bot.send_image.await_args.args[1] == "context1"
+    assert bot.send_image.await_args.args[2] != bot.send.await_args.args[2]
+    assert (await state.get(1))["sent"] == 2
+    await runtime.poll_once(bot, 1)
+    assert bot.send_image.await_count == 1
+    await bot.exchange(1, "纯文字", "日报")
+    assert bot.send_image.await_count == 1
+    await bot.exchange(1, "图片 2")
+    assert bot.send_image.await_count == 2 and not (await state.get(1))["images"]
+    await bot.exchange(2, "日报")
+    assert bot.send_image.await_args.args[0].owner == "owner2"
+    assert (await state.readers())[0]["last_card"] == "accepted"
+
+
+async def test_installed_edition_preflight_is_private_and_offline(env, capsys):
+    await main(["check", "--database"])
+    out = capsys.readouterr().out
+    assert "2 条 · 2 个链接 · 1 页" in out and "未上传或发送" in out
+    assert "https://" not in out and "港口分流" not in out
+    assert (await state.readers())[0]["last_card"] is None
+
+
+async def test_main_edition_keeps_saved_analysis_and_prefers_publisher(env):
+    d = today().isoformat()
+    b = await report_store.get_report_bundle(d)
+    s = b["briefing"]["stories"][0]
+    s.update(analysis="成本可能上升", risk="HIGH", source_ids=["S003", "S001"])
+    b["briefing"]["overall_risk"] = "HIGH"
+    b["evidence"].append(
+        dict(b["evidence"][0], source_id="S003", url="https://news.google.com/articles/id")
+    )
+    await report_store.save_report_bundle(
+        d, "text", "summary", "HIGH", b["briefing"], b["evidence"], {"mode": "model"}
+    )
+    daily, detail = await MockBot().exchange(1, "日报", "详情 1")
+    assert "整体研判 · 高风险" in daily and "分析 · 成本可能上升" in daily
+    assert "影响 · 关注后续" in daily and "https://example.org/1" in daily
+    assert "news.google.com" not in daily and "另有 1 个来源" in daily
+    assert "报道入口" in detail and "https://news.google.com/articles/id" in detail
+
+
+async def test_card_failure_preserves_text_and_replay_safety(env, caplog):
+    bot = RichBot()
+    bot.upload_image.side_effect = RuntimeError("private-url-content")
+    result = await bot.exchange(1, "日报")
+    assert "https://example.org/1" in result[0]
+    await runtime.poll_once(bot, 1)
+    assert bot.send.await_count == bot.upload_image.await_count == 1
+    assert not bot.send_image.called
+    assert (await state.readers())[0]["last_card"] == "unavailable"
+    assert "private-url-content" not in caplog.text
+
+
+async def test_revoke_while_uploading_never_delivers_card(env):
+    bot = RichBot()
+
+    async def revoke(*_):
+        await state.revoke("friend1")
+        return {"type": 2}
+
+    bot.upload_image.side_effect = revoke
+    await bot.exchange(1, "日报")
+    assert bot.send.await_count == 1 and not bot.send_image.called
+    assert not await state.get(1)
+
+
+async def test_private_search_risk_and_week(env):
+    await save((today() - timedelta(days=1)).isoformat(), "旧报")
+    result = await MockBot().exchange(1, "搜索 关税", "原文 2", "风险", "关注 巴西", "周报", "目录")
+    assert "关税" in result[0] and "港口" not in result[0]
+    assert "https://example.org/2" in result[1]
+    assert "待评估" in result[2]
+    assert "2 期日报" in result[4] and "旧报" in result[4] and "关税" not in result[4]
+    assert "港口" in result[5] and "关税" in result[5] and "https://" not in result[5]
+
+
+async def test_automatic_daily_is_rich_and_respects_remaining_quota(env):
+    await MockBot().exchange(1, "订阅")
+    bot = RichBot()
+    env.setattr(runtime, "Client", lambda _: bot)
+    result = await runtime.push_daily(today().isoformat())
+    assert result["accepted"] == 1 and bot.send_image.await_count == 1
+    assert "退订" in bot.send.await_args.args[3] and "https://" in bot.send.await_args.args[3]
+    assert (await runtime.push_daily(today().isoformat()))["skipped"] == 1
+    await MockBot().exchange(2, "订阅")
+    async with state.connection(write=True) as db:
+        await db.execute("UPDATE friends SET sent=9 WHERE id=2")
+    assert (await runtime.push_daily(today().isoformat()))["accepted"] == 1
+    assert (await state.get(2))["sent"] == 10 and bot.send_image.await_count == 1
+
+
+async def test_long_full_edition_resumes_and_never_splits_links(env):
+    d = today().isoformat()
+    b = await report_store.get_report_bundle(d)
+    b["quality"]["mode"] = "model"
+    story = b["briefing"]["stories"][0]
+    story.update(
+        analysis="分析abc" * 600,
+        why_it_matters="原材料成本可能变化",
+        facts=["内容" + str(i) + "中" * 1420 for i in range(9)],
+    )
+    link = "https://example.com/article?q=" + "a" * 620
+    b["evidence"][0]["url"] = link
+    await report_store.save_report_bundle(
+        d, "text", "summary", "LOW", b["briefing"], b["evidence"], b["quality"]
+    )
+    bot = MockBot()
+    replies = await bot.exchange(1, "全文")
+    assert len(replies) == 3 and "下一页" in replies[-1]
+    assert (await state.get(1))["sent"] == 3
+    assert "请先" in (await bot.exchange(2, "下一页"))[0]
+    for _ in range(5):
+        if "下一页" not in replies[-1]:
+            break
+        more = await bot.exchange(1, "下一页")
+        assert 1 <= len(more) <= 3
+        replies.extend(more)
+    assert all(len(r) <= 3500 for r in replies)
+    text = "".join(replies)
+    assert link in text and text.count(link) == 1
+    assert "原材料成本可能变化" in text and "内容8" in text
+    replay = await bot.exchange(1, "第2页")
+    assert replay[0] == replies[1] and "内容1" in replay[0]

@@ -68,7 +68,9 @@ async def main(argv=None):
         if args.database:
             from weixin.worker import inspect_database
 
-            await inspect_database()
+            latest = await inspect_database()
+            if latest:
+                await preview.check_edition(latest)
         if args.network and not await preview.check():
             raise ProtocolError("请在可连接微信的主机上重试。")
         return
@@ -90,7 +92,15 @@ async def main(argv=None):
         for row in rows:
             subscription = "已订阅" if row["subscribed"] else "未订阅"
             seen = "已互动" if row["last_seen"] else "等待首条消息"
-            print(row["alias"], subscription, seen, "最近日报", row["last_daily"] or "无")
+            print(
+                row["alias"],
+                subscription,
+                seen,
+                "最近日报",
+                row["last_daily"] or "无",
+                "最近图卡",
+                row["last_card"] or "无",
+            )
     elif args.action == "revoke":
         print(
             "已撤销本地访问，请同时在微信中解绑。"

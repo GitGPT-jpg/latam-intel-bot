@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import logging
+import secrets
 import sqlite3
 import time
 from datetime import datetime
@@ -10,11 +11,12 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from briefing_chat import digest, stories
+from briefing_chat import stories
 from config import config
 from weixin import live, state
 from weixin.reports import get_report_bundle
-from weixin.chat import reply
+from weixin.chat import compose
+from weixin.edition import BATCH, Edition, build
 from weixin.ilink import Account, Client, ProtocolError, Rejected, SessionExpired
 
 log = logging.getLogger(__name__)
@@ -63,26 +65,87 @@ def _incoming(friend, msg):
     return key, created, context, text
 
 
-async def _send(client, fid, event, reservation, text, shown):
+def _can_continue(friend, context, focus):
+    return (
+        live()
+        and friend
+        and friend["context"] == context
+        and (focus is None or (friend["subscribed"] and friend["focus"] == focus))
+    )
+
+
+async def _send_card(client, fid, context, focus, edition):
+    # A missing media capability or CDN outage must never suppress the text report.
     friend = await state.get(fid)
-    if not live() or not friend or (event.startswith("daily:") and not friend["subscribed"]):
+    if not _can_continue(friend, context, focus) or not (
+        friend["images"] or edition.mode == "card"
+    ):
+        return
+    if not hasattr(client, "upload_image"):
+        return
+    status = "unavailable"
+    try:
+        from weixin.card import render
+
+        jpeg = await asyncio.to_thread(render, edition)
+        if not live() or not await state.claim_extra(fid, context, focus):
+            return
+        item = await client.upload_image(_account(friend), jpeg)
+        friend = await state.get(fid)
+        if not _can_continue(friend, context, focus) or not (
+            friend["images"] or edition.mode == "card"
+        ):
+            return
+        status = "uncertain"
+        await client.send_image(_account(friend), context, "latam-" + secrets.token_hex(16), item)
+        status = "accepted"
+    except (SessionExpired, Rejected):
+        # Some accounts can send text but lack the media permission.
+        # Only the main text/poll path should suspend the reader session.
+        status = "rejected"
+    except Exception as exc:
+        log.warning("Weixin card unavailable (%s)", type(exc).__name__)
+    await state.record_card(fid, status)
+    if status != "accepted":
+        log.warning("Weixin card status=%s", status)
+
+
+async def _send(client, fid, event, reservation, answer, shown, *, focus=None):
+    friend = await state.get(fid)
+    if (
+        not live()
+        or not friend
+        or (focus is not None and (not friend["subscribed"] or friend["focus"] != focus))
+    ):
         return "skipped"
     context, client_id = reservation
-    try:
-        await client.send(_account(friend), context, client_id, text[:3500])
-        status = "accepted"
-    except SessionExpired:
-        await state.finish(fid, event, "rejected")
-        raise
-    except Rejected:
-        status = "rejected"
-    except Exception:
-        # A network timeout after a write does not prove that no message was sent.
-        status = "uncertain"
-    await state.finish(fid, event, status, shown)
-    if status != "accepted":
-        log.warning("Weixin send status=%s", status)
-    return status
+    edition = answer if isinstance(answer, Edition) else None
+    first = edition.start if edition else 0
+    stop = min(first + BATCH, len(edition.pages)) if edition else 1
+    for i in range(first, stop):
+        if i != first:
+            if not live() or not await state.claim_extra(fid, context, focus):
+                return "accepted"
+            client_id = "latam-" + secrets.token_hex(16)
+        text = edition.text(i, daily=focus is not None) if edition else answer
+        try:
+            await client.send(_account(friend), context, client_id, text[:3500])
+            status = "accepted"
+        except SessionExpired:
+            await state.finish(fid, event, "rejected")
+            raise
+        except Rejected:
+            status = "rejected"
+        except Exception:
+            # A network timeout after a write does not prove that no message was sent.
+            status = "uncertain"
+        await state.finish(fid, event, status, shown, edition.mark(i) if edition else "")
+        if status != "accepted":
+            log.warning("Weixin send status=%s", status)
+            return status
+    if edition and edition.cover:
+        await _send_card(client, fid, context, focus, edition)
+    return "accepted"
 
 
 async def poll_once(client, fid):
@@ -107,7 +170,7 @@ async def poll_once(client, fid):
             answer, shown = "请将问题缩短到 1200 字以内。", ""
         else:
             try:
-                answer, shown = await reply(friend, text)
+                answer, shown = await compose(friend, text)
             except Exception as exc:
                 log.warning("Weixin reply unavailable (%s)", type(exc).__name__)
                 answer, shown = "暂时无法读取日报，请稍后重试。", ""
@@ -169,11 +232,13 @@ async def _daily(client, fid, bundle):
             return "skipped"
         date = bundle["report_date"]
         key = "daily:" + date
-        text = digest(bundle, friend["focus"]) + "\n发「退订」停止推送。"
+        text = build(bundle, friend["focus"])
+        if isinstance(text, str):
+            text += "\n发「退订」停止推送。"
         reservation = await state.claim(fid, key, focus=friend["focus"])
         if not reservation:
             return "skipped"
-        return await _send(client, fid, key, reservation, text, date)
+        return await _send(client, fid, key, reservation, text, date, focus=friend["focus"])
     except SessionExpired:
         return "rejected"
     except Exception as exc:

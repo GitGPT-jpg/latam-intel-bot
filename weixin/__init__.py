@@ -1,4 +1,4 @@
-"""Private, text-only Weixin ClawBot channel for invited readers."""
+"""Private text and image briefings for invited Weixin ClawBot readers."""
 
 from config import config
 
