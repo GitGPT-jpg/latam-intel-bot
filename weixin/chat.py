@@ -31,6 +31,8 @@ async def reply(friend, text):
         await state.update(fid, subscribed=int(enable))
         if not enable:
             return "已退订，不再主动推送。随时发「日报」仍可查看。", ""
+        if config.WEIXIN_WATCH_REPORTS:
+            return "已订阅。原服务发布新日报后尝试推送。超过 24 小时未互动时请发「日报」查看。", ""
         if not config.SCHEDULER_ENABLED:
             return "已记录订阅。当前自动出报未开启，暂时请发「日报」查看。", ""
         return (
@@ -71,7 +73,7 @@ async def reply(friend, text):
     elif cmd in {"今天", "今日", "今天的日报"}:
         selected = today.isoformat()
     if cmd in {"日报", "最新", "最新日报", "全部", "报告", "今日要闻"} or selected:
-        bundle = await get_report_bundle(selected)
+        bundle = await get_report_bundle(selected, read_only=True)
         if not bundle:
             return (
                 f"{selected} 暂无日报，发「最新」看最近一期。" if selected else chat.NO_DATA
@@ -79,7 +81,7 @@ async def reply(friend, text):
         return chat.digest(bundle, "" if cmd == "全部" else friend["focus"]), bundle["report_date"]
 
     # Follow-up numbers refer to the last report this reader saw, even after midnight.
-    bundle = await get_report_bundle(friend["shown"] or None)
+    bundle = await get_report_bundle(friend["shown"] or None, read_only=True)
     if not bundle:
         return chat.NO_DATA, ""
     shown = bundle["report_date"]

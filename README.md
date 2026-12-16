@@ -9,6 +9,8 @@ See the [Chinese setup and privacy guide](docs/weixin.md). The adapter is off by
 default. Run `python -m weixin demo` after installing dependencies for a local
 fictional conversation. Live binding and delivery still need account testing.
 Proactive notifications depend on recent reader interaction.
+For an existing Linux publisher, the [standalone Weixin worker](docs/weixin-server.md)
+reads the existing report database without running a second scheduler or web server.
 
 ## Current development snapshot
 

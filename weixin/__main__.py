@@ -37,8 +37,12 @@ async def main(argv=None):
     subs = parser.add_subparsers(dest="action", required=True)
     demo = subs.add_parser("demo", help="离线体验虚构日报，支持连续输入多条消息")
     demo.add_argument("questions", nargs="*")
-    check = subs.add_parser("check", help="检查两个微信域名连通性，不申请绑定码")
-    check.add_argument("--network", action="store_true", required=True)
+    check = subs.add_parser("check", help="检查日报库或微信域名，不申请绑定码")
+    check.add_argument("--network", action="store_true")
+    check.add_argument("--database", action="store_true", help="只读检查原日报数据库")
+    worker = subs.add_parser("worker", help="独立收发微信，只读原日报库，不启动网站或 WhatsApp")
+    worker.add_argument("--live", action="store_true", required=True)
+    worker.add_argument("--watch-reports", action="store_true", help="向已订阅读者推送新出日报")
     subs.add_parser("list", help="仅列出本地代号和订阅状态")
     command = subs.add_parser("bind", help="管理员实名授权后请朋友扫码")
     command.add_argument("alias", help="本地代号，使用字母、数字、下划线或短横线")
@@ -48,12 +52,24 @@ async def main(argv=None):
     revoke.add_argument("alias")
     revoke.add_argument("--confirm", action="store_true", required=True)
     args = parser.parse_args(argv)
+    if args.action == "worker":
+        from weixin.worker import serve
+
+        await serve(watch_reports=args.watch_reports)
+        return
     if args.action in ("demo", "check"):
         from weixin import preview
 
         if args.action == "demo":
             await preview.demo(args.questions)
-        elif not await preview.check():
+            return
+        if not args.network and not args.database:
+            parser.error("check 需要 --network 或 --database")
+        if args.database:
+            from weixin.worker import inspect_database
+
+            await inspect_database()
+        if args.network and not await preview.check():
             raise ProtocolError("请在可连接微信的主机上重试。")
         return
     if args.action == "bind":

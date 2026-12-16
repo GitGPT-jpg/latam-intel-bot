@@ -51,7 +51,9 @@ def digest(bundle, focus=""):
         return NO_DATA
     heading = f"拉美日报 · {bundle['report_date']}"
     if not bundle.get("briefing"):
-        return heading + "\n" + _short(bundle.get("summary") or bundle["content"], 650)
+        return heading + "\n旧版文字摘要，未保存分条来源。\n" + _short(
+            bundle.get("content") or bundle.get("summary") or "", 1200
+        )
     items = stories(bundle)
     if not items:
         return heading + "\n暂无有效素材，无法评估风险。"

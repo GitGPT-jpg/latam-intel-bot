@@ -1,5 +1,7 @@
 # 用个人微信读拉美日报
 
+已有 Linux 服务器在运行日报时，建议先按[原服务器独立部署](weixin-server.md)试用。下方“管理员首次开通”用于把微信接入主服务。两种运行方式选一种，避免重复接收。
+
 适合邀请少量朋友使用。每人扫码绑定自己微信里的 ClawBot，可以私聊查日报、看出处、定制关注范围和退订。朋友不用安装 OpenClaw、注册企业微信或提供模型密钥。
 
 本项目按腾讯公开的 [ClawBot 3.x 协议](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol_zh_CN.md) 实现 Python 文本客户端。程序从服务器向微信发起 HTTPS 长轮询，无需公网回调。腾讯的[他人绑定流程](https://github.com/Tencent/openclaw-weixin/blob/main/docs/release-notes-bot-realname-auth_zh_CN.md)仍属预发布能力。可用性取决于微信客户端、账号资格、网络和平台当前规则。这里没有接管普通个人微信号、自动加好友或群聊功能。

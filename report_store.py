@@ -2,6 +2,7 @@
 
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 
 import aiosqlite
 
@@ -65,15 +66,31 @@ async def save_report_bundle(
         await db.commit()
 
 
-async def get_report_bundle(report_date: str | None = None) -> dict | None:
-    await init_report_store()
-    async with aiosqlite.connect(database.DB_PATH, timeout=30) as db:
+async def get_report_bundle(
+    report_date: str | None = None, *, read_only: bool = False
+) -> dict | None:
+    """Read an existing edition. External readers never migrate the publisher's DB."""
+    path = database.DB_PATH
+    if read_only:
+        # mode=ro still sees committed WAL updates. immutable=1 could return stale data.
+        path = Path(path).expanduser().resolve(strict=True).as_uri() + "?mode=ro"
+    else:
+        await init_report_store()
+    async with aiosqlite.connect(path, uri=read_only, timeout=30) as db:
         db.row_factory = aiosqlite.Row
-        query = """
-            SELECT d.*, a.briefing_json, a.evidence_json, a.quality_json
-            FROM daily_reports d
-            LEFT JOIN report_artifacts a USING(report_date)
-        """
+        if read_only and not await db.execute_fetchall(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='report_artifacts'"
+        ):
+            query = """
+                SELECT d.*, NULL AS briefing_json, NULL AS evidence_json, NULL AS quality_json
+                FROM daily_reports d
+            """
+        else:
+            query = """
+                SELECT d.*, a.briefing_json, a.evidence_json, a.quality_json
+                FROM daily_reports d
+                LEFT JOIN report_artifacts a USING(report_date)
+            """
         params = ()
         if report_date is not None:
             query += " WHERE d.report_date = ?"

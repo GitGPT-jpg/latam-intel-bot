@@ -185,11 +185,22 @@ async def push_daily(date):
     """Shared by the scheduler and manual trigger. Never regenerate or send stale data."""
     if not live() or date != datetime.now(ZoneInfo(config.TIMEZONE)).date().isoformat():
         return {}
-    bundle = await get_report_bundle(date)
-    if not bundle or not stories(bundle):
+    bundle = await get_report_bundle(date, read_only=True)
+    if not bundle or not publishable(bundle):
         return {"no_data": True}
     ids = [r["id"] for r in await state.readers() if r["subscribed"]]
     async with aiohttp.ClientSession(trust_env=True, cookie_jar=aiohttp.DummyCookieJar()) as http:
         client = Client(http)
         results = await asyncio.gather(*(_daily(client, fid, bundle) for fid in ids))
     return {k: results.count(k) for k in ("accepted", "skipped", "rejected", "uncertain")}
+
+
+def publishable(bundle):
+    if stories(bundle):
+        return True
+    # Only the standalone worker can encounter the previous, text-only schema.
+    return (
+        config.WEIXIN_WATCH_REPORTS
+        and bundle.get("briefing") is None
+        and bool((bundle.get("content") or "").strip())
+    )
