@@ -3,12 +3,16 @@
 """
 
 import asyncio
+import json
 import logging
+import re
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 import pytz
+from article_enricher import enrich_evidence_articles, prioritize_news_for_briefing
 from llm import create_llm_client
 from briefing import (
+    MAX_STORIES,
     build_evidence,
     build_prompt,
     coverage_metrics,
@@ -71,6 +75,148 @@ def _format_news_for_prompt(news_items: list[dict]) -> str:
     return "\n".join(lines) if lines else "暂无新闻素材"
 
 
+_RISK_ORDER = {"UNKNOWN": -1, "LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
+_VALID_RISKS = frozenset(_RISK_ORDER)
+_VALID_CONF = frozenset({"single_source", "corroborated", "uncertain"})
+_STORY_KEYS = frozenset({
+    "title", "topic", "country", "facts", "analysis",
+    "why_it_matters", "risk", "confidence", "source_ids",
+})
+_BRIEFING_KEYS = frozenset({"report_date", "executive_summary", "overall_risk", "stories"})
+_SOURCE_ID_RE = re.compile(r"S(\d{1,3})", re.IGNORECASE)
+
+
+def _strip_json_fences(raw: str) -> str:
+    text = (raw or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"\s*```$", "", text)
+    return text.strip()
+
+
+def _normalize_model_json(raw: str, report_date: str, evidence: list[dict]) -> str:
+    """Safely normalize minor structural slips before strict `validate_briefing`.
+
+    Fixes recoverable LLM formatting defects (e.g., 13 stories instead of <=12,
+    code fences, duplicate source_ids, stray extra keys, understated overall_risk,
+    slightly over-length prose) WITHOUT fabricating facts or invalid source_ids.
+    If JSON is fundamentally malformed or stories are empty, returns `raw` unchanged
+    so strict validation + repair/fallback handles it transparently.
+    """
+    cleaned = _strip_json_fences(raw)
+    try:
+        data = json.loads(cleaned)
+    except Exception:
+        return raw
+    if not isinstance(data, dict):
+        return raw
+
+    valid_ids = {row.get("source_id") for row in evidence if isinstance(row, dict)}
+    raw_stories = data.get("stories")
+    if not isinstance(raw_stories, list):
+        return raw
+    # Preserve explicit empty stories as-is (so callers/tests observing empty output stay intact)
+    if len(raw_stories) == 0:
+        return cleaned
+
+    normalized_stories = []
+    for item in raw_stories:
+        if not isinstance(item, dict):
+            continue
+        story = {k: v for k, v in item.items() if k in _STORY_KEYS}
+
+        # Normalize & deduplicate source_ids while strictly keeping only evidence IDs
+        raw_sids = story.get("source_ids")
+        if isinstance(raw_sids, list):
+            seen_ids: set[str] = set()
+            clean_sids: list[str] = []
+            for sid in raw_sids:
+                if not isinstance(sid, str):
+                    continue
+                m = _SOURCE_ID_RE.search(sid.strip())
+                if not m:
+                    continue
+                canonical = f"S{int(m.group(1)):03d}"
+                if canonical in valid_ids and canonical not in seen_ids:
+                    seen_ids.add(canonical)
+                    clean_sids.append(canonical)
+            story["source_ids"] = clean_sids
+        else:
+            continue
+
+        if not story["source_ids"]:
+            continue
+
+        # Normalize facts list cleanly within bounds
+        raw_facts = story.get("facts")
+        if isinstance(raw_facts, str) and raw_facts.strip():
+            raw_facts = [raw_facts.strip()]
+        if not isinstance(raw_facts, list):
+            continue
+        clean_facts = [
+            f.strip()[:1580] for f in raw_facts
+            if isinstance(f, str) and f.strip()
+        ][:20]
+        if not clean_facts:
+            continue
+        story["facts"] = clean_facts
+
+        # Clip prose fields cleanly if model slightly exceeded schema max_length
+        for field, limit in (
+            ("title", 295), ("topic", 95), ("country", 95),
+            ("analysis", 3950), ("why_it_matters", 3950),
+        ):
+            val = story.get(field)
+            if isinstance(val, str):
+                story[field] = val.strip()[:limit]
+
+        # Normalize risk & confidence enums
+        risk = str(story.get("risk") or "UNKNOWN").strip().upper()
+        story["risk"] = risk if risk in _VALID_RISKS else "UNKNOWN"
+        conf = str(story.get("confidence") or "single_source").strip().lower()
+        story["confidence"] = conf if conf in _VALID_CONF else "uncertain"
+
+        normalized_stories.append(story)
+
+    # Sort excess stories (> MAX_STORIES) by risk severity + multi-source corroboration, preserving relative order
+    if len(normalized_stories) > MAX_STORIES:
+        indexed = list(enumerate(normalized_stories))
+        indexed.sort(
+            key=lambda pair: (
+                _RISK_ORDER.get(pair[1]["risk"], -1),
+                len(pair[1]["source_ids"]),
+                -pair[0],
+            ),
+            reverse=True,
+        )
+        kept_indices = sorted(pair[0] for pair in indexed[:MAX_STORIES])
+        normalized_stories = [normalized_stories[i] for i in kept_indices]
+
+    if not normalized_stories:
+        return cleaned
+
+    # Keep overall_risk >= highest known story risk (and UNKNOWN if all stories UNKNOWN)
+    known_risks = [s["risk"] for s in normalized_stories if s["risk"] != "UNKNOWN"]
+    overall = str(data.get("overall_risk") or "UNKNOWN").strip().upper()
+    if overall not in _VALID_RISKS:
+        overall = "UNKNOWN"
+    if not known_risks:
+        overall = "UNKNOWN"
+    else:
+        highest = max(known_risks, key=lambda r: _RISK_ORDER[r])
+        if _RISK_ORDER[overall] < _RISK_ORDER[highest]:
+            overall = highest
+
+    clean_root = {k: v for k, v in data.items() if k in _BRIEFING_KEYS}
+    clean_root["report_date"] = report_date
+    clean_root["overall_risk"] = overall
+    clean_root["stories"] = normalized_stories
+    if isinstance(clean_root.get("executive_summary"), str):
+        clean_root["executive_summary"] = clean_root["executive_summary"].strip()[:5950]
+
+    return json.dumps(clean_root, ensure_ascii=False, allow_nan=False)
+
+
 async def generate_daily_report(report_date: str | None = None) -> str:
     """Generate an evidence-bound briefing, or an explicitly unassessed digest.
 
@@ -89,10 +235,12 @@ async def generate_daily_report(report_date: str | None = None) -> str:
         else datetime.combine(target + timedelta(days=1), time.min, tzinfo=tz)
     )
     news_items = await get_recent_news(hours=24, limit=500, as_of=as_of)
-    evidence = build_evidence(news_items)
+    prioritized_items = prioritize_news_for_briefing(news_items)
+    evidence = build_evidence(prioritized_items)
     mode = "model"
     reason = None
     usage = {}
+    enriched_scope = "titles_and_provider_summaries"
     if not evidence:
         reason, mode = "no_data", "no_data"
     elif not use_model():
@@ -100,18 +248,59 @@ async def generate_daily_report(report_date: str | None = None) -> str:
     if reason:
         briefing = deterministic_fallback(report_date, evidence, reason)
     else:
+        evidence = await enrich_evidence_articles(evidence)
+        enriched_scope = "titles_summaries_and_article_leads"
         try:
+            prompt_messages = build_prompt(report_date, evidence)
             response = await get_llm_client().chat.completions.create(
                 model=config.LLM_MODEL,
-                messages=build_prompt(report_date, evidence),
+                messages=prompt_messages,
                 response_format={"type": "json_object"},
-                max_tokens=6000,
-                temperature=0.2,
+                max_tokens=8000,
+                temperature=0.25,
             )
             choice = response.choices[0]
             if choice.finish_reason != "stop":
                 raise ValueError("Incomplete model output.")
-            briefing = validate_briefing(choice.message.content or "", report_date, evidence)
+            raw_output = choice.message.content or ""
+            normalized = _normalize_model_json(raw_output, report_date, evidence)
+            try:
+                briefing = validate_briefing(normalized, report_date, evidence)
+            except Exception as first_exc:
+                # 1-shot JSON self-repair pass before falling back to extractive digest
+                logger.warning(
+                    "Initial briefing validation failed (%s); attempting 1-shot JSON repair",
+                    type(first_exc).__name__,
+                )
+                repair_messages = [
+                    *prompt_messages,
+                    {"role": "assistant", "content": raw_output[:12000]},
+                    {
+                        "role": "user",
+                        "content": (
+                            f"你刚才返回的 JSON 未通过严格 Schema 校验（错误类型：{type(first_exc).__name__}："
+                            f"{str(first_exc)[:400]}）。请修正上述问题，严格遵守 stories 数量在 1 到 12 条之间、"
+                            "仅使用 evidence 中已存在的 source_ids 且不重复、不增加额外字段、report_date 严格为 "
+                            f"{report_date}，并仅返回修正后的完整 JSON 对象。"
+                        ),
+                    },
+                ]
+                repair_resp = await get_llm_client().chat.completions.create(
+                    model=config.LLM_MODEL,
+                    messages=repair_messages,
+                    response_format={"type": "json_object"},
+                    max_tokens=8000,
+                    temperature=0.1,
+                )
+                repair_choice = repair_resp.choices[0]
+                if repair_choice.finish_reason != "stop":
+                    raise ValueError("Incomplete repair model output.")
+                repaired = _normalize_model_json(
+                    repair_choice.message.content or "", report_date, evidence
+                )
+                briefing = validate_briefing(repaired, report_date, evidence)
+                response = repair_resp
+
             if not briefing.stories:
                 raise ValueError("Model did not select any evidence-backed stories.")
             if response.usage:
@@ -122,7 +311,9 @@ async def generate_daily_report(report_date: str | None = None) -> str:
                 }
         except Exception as exc:
             logger.warning(
-                "Briefing model step failed (%s); using unassessed digest", type(exc).__name__
+                "Briefing model step failed (%s: %s); using unassessed digest",
+                type(exc).__name__,
+                str(exc)[:240],
             )
             reason, mode = "validation_failed", "extractive"
             briefing = deterministic_fallback(report_date, evidence, reason)
@@ -131,7 +322,7 @@ async def generate_daily_report(report_date: str | None = None) -> str:
         **coverage_metrics(evidence, briefing),
         "mode": mode,
         "fallback_reason": reason,
-        "material_scope": "titles_and_provider_summaries",
+        "material_scope": enriched_scope,
         "human_verified": False,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "window_start": (as_of.astimezone(timezone.utc) - timedelta(hours=24)).isoformat(),

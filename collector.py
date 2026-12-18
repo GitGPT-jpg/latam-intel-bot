@@ -272,55 +272,48 @@ class GoogleNewsRSSCollector:
 class DirectRSSCollector:
     """直连知名媒体 RSS 源，按关键词过滤，映射到监测主题"""
 
-    # (feed_url, feed_name, latam_only) — latam_only=True 表示该 feed 已是拉美专属无需再过滤
+    # (feed_url, feed_name, latam_only) — 均经实测直连 HTTP 200（无重定向）
+    # latam_only=True 表示该 feed 已是拉美专属无需再做地域词过滤
     FEEDS: list[tuple[str, str, bool]] = [
-        # ── 英语国际主流媒体（拉美专版）────────────────────────────────
-        ("https://feeds.reuters.com/reuters/latamNews", "Reuters LatAm", True),
-        ("https://apnews.com/hub/latin-america?format=rss", "AP Latin America", True),
-        ("https://www.economist.com/the-americas/rss.xml", "The Economist Americas", False),
+        # ── 国际一线财经与权威媒体（对标 WSJ / BBC / FT / Economist / NYT）────
+        ("https://feeds.content.dowjones.io/public/rss/RSSWorldNews", "WSJ World", False),
+        ("https://feeds.content.dowjones.io/public/rss/RSSMarketsMain", "WSJ Markets", False),
+        ("https://feeds.bbci.co.uk/news/world/latin_america/rss.xml", "BBC Latin America", True),
         ("https://feeds.bbci.co.uk/mundo/rss.xml", "BBC Mundo", False),
-
-        # ── 拉美本土主流媒体 ─────────────────────────────────────────
-        ("https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/america/portada", "El País América", True),
-        ("https://www.lanacion.com.ar/arc/outboundfeeds/rss/", "La Nación Argentina", False),
-        ("https://en.mercopress.com/rss", "Mercopress", True),
-        ("https://www.nodal.am/feed/", "NODAL", True),
-        ("https://www.elnacional.com/feed/", "El Nacional Venezuela", False),
-        ("https://www.infobae.com/feeds/rss/", "Infobae", False),
-        ("https://www.clarin.com/rss/elmundo/", "Clarín Argentina", False),
-        ("https://www.eluniversal.com.mx/rss.xml", "El Universal México", False),
-        ("https://oglobo.globo.com/rss.xml", "O Globo Brasil", False),
-        ("https://www.semana.com/rss-feed/", "Semana Colombia", False),
-        ("https://elcomercio.pe/arc/outboundfeeds/rss/", "El Comercio Perú", False),
-        ("https://www.latercera.com/rss/", "La Tercera Chile", False),
-        ("https://feeds.feedburner.com/biobiochile", "BioBioChile", False),
-        ("https://radio.uchile.cl/feed/", "Radio Universidad de Chile", False),
-        ("https://ciperchile.cl/feed/", "CIPER Chile", False),
-        ("https://www.elciudadano.com/feed/", "El Ciudadano Chile", False),
-        ("https://www.eltiempo.com/rss/mundo.xml", "El Tiempo Colombia", False),
-
-        # ── 拉美安全/调查媒体 ─────────────────────────────────────────
-        ("https://insightcrime.org/feed/", "InSight Crime", True),
-        ("https://www.americasquarterly.org/feed/", "Americas Quarterly", True),
-
-        # ── 智库/政策机构 ─────────────────────────────────────────────
-        ("https://www.as-coa.org/rss.xml", "AS/COA Americas", False),
-        ("https://www.wilsoncenter.org/rss.xml", "Wilson Center", False),
-        ("https://nacla.org/rss.xml", "NACLA", True),
-
-        # ── 中国对拉美视角 ────────────────────────────────────────────
-        ("https://www.xinhuanet.com/english/rss/worldrss.xml", "Xinhua World", False),
-        ("https://www.chinadaily.com.cn/rss/cndy_rss.xml", "China Daily", False),
-        ("https://spanish.xinhuanet.com/rss/america.xml", "Xinhua Español", True),
-
-        # ── 全球综合（地域关键词过滤）────────────────────────────────
-        ("https://rss.nytimes.com/services/xml/rss/nyt/World.xml", "NYT World", False),
-        ("https://feeds.washingtonpost.com/rss/world", "WashPost World", False),
-        ("https://www.scmp.com/rss/2/feed", "SCMP", False),
-        ("https://rss.dw.com/rdf/rss-en-world", "DW World", False),
-        ("https://feeds.folha.uol.com.br/mundo/rss091.xml", "Folha São Paulo", False),
-        ("https://rss.dw.com/rdf/rss-es-world", "DW Español", False),
+        ("https://www.ft.com/latin-america?format=rss", "Financial Times LatAm", True),
         ("https://www.ft.com/world?format=rss", "Financial Times World", False),
+        ("https://www.economist.com/the-americas/rss.xml", "The Economist Americas", False),
+        ("https://rss.nytimes.com/services/xml/rss/nyt/Americas.xml", "NYT Americas", True),
+        ("https://rss.nytimes.com/services/xml/rss/nyt/World.xml", "NYT World", False),
+        ("https://www.cnbc.com/id/100727362/device/rss/rss.html", "CNBC World", False),
+        ("https://rss.dw.com/rdf/rss-en-world", "DW World", False),
+        ("https://www.aljazeera.com/xml/rss/all.xml", "Al Jazeera", False),
+        ("https://www.scmp.com/rss/2/feed/", "SCMP", False),
+        ("https://www.xinhuanet.com/english/rss/worldrss.xml", "Xinhua World", False),
+
+        # ── 中拉深度专题媒体（能源/矿产/基建/对华投资）────────────────────────
+        ("https://dialogue.earth/en/feed/", "Dialogue Earth", False),
+        ("https://dialogue.earth/es/feed/", "Dialogue Earth Español", True),
+
+        # ── 拉美一线财经与区域主流大报 ────────────────────────────────────────
+        ("https://www.bloomberglinea.com/arc/outboundfeeds/rss/?outputType=xml", "Bloomberg Línea", True),
+        ("https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/america/portada", "El País América", True),
+        ("https://www.france24.com/en/americas/rss", "France 24 Americas", True),
+        ("https://www.france24.com/es/am%C3%A9rica-latina/rss", "France 24 Español", True),
+        ("https://en.mercopress.com/rss", "Mercopress", True),
+        ("https://www.df.cl/noticias/site/list/port/rss.xml", "Diario Financiero Chile", True),
+        ("https://www.latercera.com/arc/outboundfeeds/rss/?outputType=xml", "La Tercera Chile", False),
+        ("https://www.ciperchile.cl/feed/", "CIPER Chile", False),
+        ("https://www.lanacion.com.ar/arc/outboundfeeds/rss/", "La Nación Argentina", False),
+        ("https://www.batimes.com.ar/feed", "Buenos Aires Times", True),
+        ("https://mexiconewsdaily.com/feed/", "Mexico News Daily", True),
+        ("https://feeds.folha.uol.com.br/mundo/rss091.xml", "Folha São Paulo", False),
+        ("https://www.elnacional.com/feed/", "El Nacional Venezuela", False),
+        ("https://www.eltiempo.com/rss/mundo.xml", "El Tiempo Colombia", False),
+        ("https://www.nodal.am/feed/", "NODAL", True),
+        ("https://radio.uchile.cl/feed/", "Radio Universidad de Chile", False),
+        ("https://feeds.feedburner.com/biobiochile", "BioBioChile", False),
+        ("https://www.elciudadano.com/feed/", "El Ciudadano Chile", False),
     ]
 
     # 拉美地理上下文词（非专属 feed 需至少匹配一个），含英语/西语常见形式
@@ -357,25 +350,28 @@ class DirectRSSCollector:
     # 每个主题的关键词集合（小写）
     TOPIC_KEYWORDS: dict[str, list[str]] = {
         "china_policy": [
-            "chinese", "beijing", "xi jinping", "belt road", "belt and road",
+            "chinese", "beijing", "pekín", "pekin", "xi jinping", "belt road", "belt and road",
             "china policy", "china relation", "china trade", "china deal",
             "china agreement", "china cooperation", "china summit",
             "relaciones con china", "política china", "china acuerdo",
-            "china inversión", "bri ", "silk road",
+            "china inversión", "bri ", "silk road", "brics", "china ",
+            "comercio con china", "gobierno chino",
         ],
         "us_relations": [
             "united states", "estados unidos", "washington", "pentagon",
-            "trade deal", "tariff", "sanction", "military cooperation",
+            "trade deal", "tariff", "arancel", "sanction", "sancion", "military cooperation",
             "narco", "cartel", "drug trafficking", "drug war",
-            "eeuu", "u.s.", "biden", "trump", "white house",
+            "eeuu", "u.s.", "biden", "trump", "white house", "ofac",
             "state department", "usaid", "dea ", "southcom",
         ],
         "chinese_enterprises": [
             "chinese compan", "chinese invest", "huawei", "byd", "alibaba",
-            "tencent", "sinopec", "cosco", "china invest", "empresa china",
+            "tencent", "sinopec", "cosco", "chancay", "china invest", "empresa china",
             "inversión china", "compañía china", "chinese firm",
             "chinese bank", "sinohydro", "crcc ", "citic ", "exim bank",
-            "saic ", "chery", "geely", "xiaomi", "zte ",
+            "saic ", "chery", "geely", "xiaomi", "zte ", "tianqi", "ganfeng",
+            "catl", "zijin", "state grid", "cnooc", "petrochina", "china mobile",
+            "didi ", "temu", "shein", "tiktok",
         ],
         "organizations": [
             "celac", "alba ", "mercosur", "caricom",
@@ -466,7 +462,7 @@ class DirectRSSCollector:
                     items.append({
                         "topic": matched_topic,
                         "title": title,
-                        "description": summary[:500],
+                        "description": summary[:1200],
                         "url": entry.get("link", ""),
                         "source": feed_name,
                         "published_at": pub,
@@ -577,8 +573,11 @@ async def collect_all_topics() -> int:
     try:
         # Default certificate and hostname verification.
         connector = aiohttp.TCPConnector(limit=10)
+        headers = {"User-Agent": "Mozilla/5.0 (compatible; LatamIntelBot/2.1)"}
         async with aiohttp.ClientSession(
-            connector=connector, timeout=aiohttp.ClientTimeout(total=20),
+            connector=connector,
+            timeout=aiohttp.ClientTimeout(total=20),
+            headers=headers,
         ) as session:
             fetcher = FeedFetcher(session)
             rss = GoogleNewsRSSCollector(fetcher, stats)

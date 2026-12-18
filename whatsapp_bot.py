@@ -14,6 +14,8 @@ from database import (
 )
 from delivery_store import claim_delivery, finish_delivery
 from prompts import CHAT_SYSTEM_TEMPLATE, CHAT_USER_PREFIX
+from report_store import get_report_bundle
+from whatsapp_formatter import markdown_to_whatsapp, render_whatsapp_briefing_chunks
 
 logger = logging.getLogger(__name__)
 
@@ -101,9 +103,31 @@ async def send_waha_report(
     brief_type: str = "日报",
     brief_date: str = "",
 ) -> tuple[bool, str]:
-    """通过 WAHA 发送完整日报/周报（超长自动分段，无需 Meta 模板或 24h 窗口）。"""
-    header = f"📰 *拉美资讯{brief_type} · {brief_date}*\n\n" if brief_date else f"📰 *拉美资讯{brief_type}*\n\n"
-    chunks = _split_message(header + report_content, max_length=4000)
+    """通过 WAHA 发送排版精美的完整日报/周报（按栏目与报道边界优雅分页，无需 Meta 模板）。"""
+    chunks: list[str] = []
+    if brief_type == "日报":
+        try:
+            bundle = await get_report_bundle(brief_date or None)
+            if (
+                bundle
+                and isinstance(bundle.get("briefing"), dict)
+                and bundle.get("content") == report_content
+            ):
+                chunks = render_whatsapp_briefing_chunks(
+                    bundle["briefing"],
+                    bundle.get("evidence") or [],
+                    bundle.get("quality"),
+                )
+        except Exception as exc:
+            logger.debug("Structured WhatsApp bundle lookup skipped: %s", type(exc).__name__)
+
+    if not chunks:
+        chunks = markdown_to_whatsapp(
+            report_content,
+            brief_type=brief_type,
+            brief_date=brief_date,
+        )
+
     last_msg_id = ""
     for i, chunk in enumerate(chunks):
         ok, msg_id = await send_text_message(to_phone, chunk)
@@ -111,7 +135,7 @@ async def send_waha_report(
             return False, last_msg_id
         last_msg_id = msg_id or last_msg_id
         if i + 1 < len(chunks):
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.8)
     return True, last_msg_id
 
 
@@ -394,12 +418,20 @@ async def handle_incoming_message(phone: str, user_message: str):
     if user_message.strip().lower() in _REPORT_KEYWORDS or "日报" in user_message:
         latest_report = await get_latest_daily_report()
         if latest_report:
-            header = f"📰 *拉美资讯日报 · {latest_report['report_date']}*\n\n"
-            full_text = header + latest_report["content"]
-            for i, chunk in enumerate(_split_message(full_text, max_length=4000)):
-                await send_text_message(phone, chunk)
-                if i < 10:  # 最多发10段，防止无限循环
-                    await asyncio.sleep(0.5)
+            if config.WHATSAPP_PROVIDER == "waha":
+                await send_waha_report(
+                    phone,
+                    latest_report["content"],
+                    brief_type="日报",
+                    brief_date=latest_report.get("report_date", ""),
+                )
+            else:
+                header = f"📰 *拉美资讯日报 · {latest_report['report_date']}*\n\n"
+                full_text = header + latest_report["content"]
+                for i, chunk in enumerate(_split_message(full_text, max_length=4000)):
+                    await send_text_message(phone, chunk)
+                    if i < 10:  # 最多发10段，防止无限循环
+                        await asyncio.sleep(0.5)
             await save_conversation(phone, "assistant", "[已推送日报全文]")
         else:
             reply = "⚠️ 暂无日报，系统将在今日 21:00 自动生成并通知您。"
