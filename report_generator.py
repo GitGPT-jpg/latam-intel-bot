@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 import pytz
 from article_enricher import enrich_evidence_articles, prioritize_news_for_briefing
 from llm import create_llm_client
+from spanish_learning import estimate_spanish_cefr, normalize_spanish_level
 from briefing import (
     MAX_STORIES,
     build_evidence,
@@ -81,6 +82,7 @@ _VALID_CONF = frozenset({"single_source", "corroborated", "uncertain"})
 _STORY_KEYS = frozenset({
     "title", "topic", "country", "facts", "analysis",
     "why_it_matters", "risk", "confidence", "source_ids",
+    "spanish_level", "spanish_headline", "spanish_vocab", "spanish_sentence",
 })
 _BRIEFING_KEYS = frozenset({"report_date", "executive_summary", "overall_risk", "stories"})
 _SOURCE_ID_RE = re.compile(r"S(\d{1,3})", re.IGNORECASE)
@@ -175,6 +177,47 @@ def _normalize_model_json(raw: str, report_date: str, evidence: list[dict]) -> s
         story["risk"] = risk if risk in _VALID_RISKS else "UNKNOWN"
         conf = str(story.get("confidence") or "single_source").strip().lower()
         story["confidence"] = conf if conf in _VALID_CONF else "uncertain"
+
+        # Normalize optional Spanish CEFR study fields
+        es_level = normalize_spanish_level(story.get("spanish_level"))
+        if es_level is None:
+            # Deterministic baseline using referenced source text + story prose
+            ev_map = {r.get("source_id"): r for r in evidence if isinstance(r, dict)}
+            source_sample = " ".join(
+                f"{ev_map[sid].get('title', '')} {ev_map[sid].get('description', '')}"
+                for sid in story["source_ids"]
+                if sid in ev_map
+            )
+            es_level = estimate_spanish_cefr(
+                f"{source_sample} {story.get('title', '')} {story.get('analysis', '')}",
+                topic=str(story.get("topic") or ""),
+                risk=story["risk"],
+            )
+        story["spanish_level"] = es_level
+
+        if isinstance(story.get("spanish_headline"), str):
+            sh = story["spanish_headline"].strip()[:315]
+            story["spanish_headline"] = sh or None
+        else:
+            story["spanish_headline"] = None
+
+        if isinstance(story.get("spanish_sentence"), str):
+            ss = story["spanish_sentence"].strip()[:590]
+            story["spanish_sentence"] = ss or None
+        else:
+            story["spanish_sentence"] = None
+
+        raw_vocab = story.get("spanish_vocab")
+        if isinstance(raw_vocab, str) and raw_vocab.strip():
+            raw_vocab = [v.strip() for v in re.split(r"[;；|｜\n]+", raw_vocab) if v.strip()]
+        if isinstance(raw_vocab, list):
+            clean_vocab = [
+                v.strip()[:135] for v in raw_vocab
+                if isinstance(v, str) and v.strip()
+            ][:5]
+            story["spanish_vocab"] = clean_vocab or None
+        else:
+            story["spanish_vocab"] = None
 
         normalized_stories.append(story)
 

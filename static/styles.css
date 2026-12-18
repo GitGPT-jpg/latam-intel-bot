@@ -203,6 +203,24 @@ select:disabled { background: #F3F5F8; color: var(--muted); }
   .quality-card, .source-card { padding: 20px; }
   .state-actions .button { flex: 1; }
 }
+.spanish-headline {
+  margin: 6px 0 0;
+  font-size: 14px;
+  font-style: italic;
+  color: #475569;
+}
+.spanish-study {
+  background: #F8FAFC;
+  border-left: 3px solid #6366F1;
+  padding: 12px 14px;
+  border-radius: 6px;
+}
+.spanish-vocab { margin: 6px 0 4px; font-weight: 500; }
+.spanish-sentence { margin: 4px 0 0; color: #334155; }
+.tag.spanish-level-a2 { background: #DCFCE7; color: #166534; }
+.tag.spanish-level-b1 { background: #DBEAFE; color: #1E40AF; }
+.tag.spanish-level-b2 { background: #F3E8FF; color: #6B21A8; }
+.tag.spanish-level-c1 { background: #FFEDD5; color: #9A3412; }
 @media print {
   @page { margin: 16mm; }
   body { background: #FFFFFF; color: #11141A; font-size: 11pt; }

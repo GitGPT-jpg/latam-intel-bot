@@ -9,7 +9,7 @@
     "error-message", "retry-button", "empty-state", "empty-title", "empty-message",
     "report-shell", "report-date", "report-created", "report-kind", "executive-summary",
     "story-count", "source-count", "risk-value", "topic-filter", "country-filter",
-    "risk-filter", "clear-filters-button", "filter-count", "story-list", "filtered-empty",
+    "risk-filter", "spanish-filter", "clear-filters-button", "filter-count", "story-list", "filtered-empty",
     "filtered-empty-title", "filtered-empty-message", "empty-clear-button",
     "legacy-report", "legacy-content", "quality-metrics", "quality-notes",
     "evidence-count", "evidence-list"
@@ -17,10 +17,14 @@
   const state = {
     mode: "live", reports: [], report: null, selectedDate: "", requestedDate: "latest",
     historyWarning: "", busy: false, generation: 0, controller: null, demos: [],
-    filters: { topic: "", country: "", risk: "" }
+    filters: { topic: "", country: "", risk: "", spanish: "" }
   };
-  const RISK = { HIGH: "高风险", MEDIUM: "中等风险", LOW: "低风险", UNKNOWN: "未评定" };
+  const RISK = { CRITICAL: "极高风险", HIGH: "高风险", MEDIUM: "中等风险", LOW: "低风险", UNKNOWN: "未评定" };
+  const SPANISH_LEVELS = { A2: "西语 A2 入门", B1: "西语 B1 进阶", B2: "西语 B2 中高级", C1: "西语 C1 高级" };
   const TOPICS = {
+    china_policy: "中拉对华政策", chinese_enterprises: "中资企业动态", us_relations: "美拉关系与博弈",
+    risk_warning: "风险预警雷达", political_parties: "拉美政局党派", organizations: "区域组织外交",
+    latam_general: "拉美宏观综合",
     economy: "经济", economics: "经济", politics: "政治", policy: "政策",
     security: "安全", trade: "贸易", energy: "能源", infrastructure: "基础设施",
     technology: "科技", mining: "矿业", logistics: "物流", finance: "金融",
@@ -29,7 +33,8 @@
   const COUNTRIES = {
     BR: "巴西", BRAZIL: "巴西", MX: "墨西哥", MEXICO: "墨西哥", AR: "阿根廷",
     ARGENTINA: "阿根廷", CL: "智利", CHILE: "智利", CO: "哥伦比亚",
-    COLOMBIA: "哥伦比亚", PE: "秘鲁", PERU: "秘鲁", LATAM: "拉美区域"
+    COLOMBIA: "哥伦比亚", PE: "秘鲁", PERU: "秘鲁", VE: "委内瑞拉",
+    CU: "古巴", PA: "巴拿马", EC: "厄瓜多尔", BO: "玻利维亚", UY: "乌拉圭", LATAM: "拉美区域"
   };
   const secretKeys = /(?:token|secret|password|passwd|api[-_]?key|credential|authorization|signature|session|密钥|密码)/i;
   const internalHost = /(?:^localhost$|(?:^|\.)[^.]*-int\.|(?:^|\.)(?:internal|intranet|corp|local|lan)(?:\.|$))/i;
@@ -130,6 +135,10 @@
       facts: Array.isArray(item.facts) ? item.facts.map((fact) => text(fact)).filter(Boolean) : [],
       analysis: text(item.analysis), why: text(item.why_it_matters), risk: risk(item.risk),
       confidence: confidence(item.confidence),
+      spanish: ["A2", "B1", "B2", "C1"].includes(text(item.spanish_level).trim().toUpperCase()) ? text(item.spanish_level).trim().toUpperCase() : "",
+      spanishHeadline: text(item.spanish_headline),
+      spanishVocab: Array.isArray(item.spanish_vocab) ? item.spanish_vocab.map((v) => text(v)).filter(Boolean) : [],
+      spanishSentence: text(item.spanish_sentence),
       sourceIds: Array.isArray(item.source_ids) ? [...new Set(item.source_ids.map((id) => text(id)).filter(Boolean))] : []
     })) : [];
     const evidence = Array.isArray(raw.evidence) ? raw.evidence.filter((item) => item && typeof item === "object" && !Array.isArray(item)).map((item) => ({
@@ -190,30 +199,35 @@
   }
   function clearFilters(render = true) {
     const wasEmptyButton = document.activeElement === ui["empty-clear-button"];
-    state.filters = { topic: "", country: "", risk: "" };
-    for (const key of ["topic", "country", "risk"]) ui[`${key}-filter`].value = "";
+    state.filters = { topic: "", country: "", risk: "", spanish: "" };
+    for (const key of ["topic", "country", "risk", "spanish"]) ui[`${key}-filter`].value = "";
     if (render && state.report) renderView(true);
     if (render && wasEmptyButton) ui["topic-filter"].focus({ preventScroll: true });
   }
   function optionLabel(key, value) {
     if (key === "risk") return RISK[value] || RISK.UNKNOWN;
+    if (key === "spanish") return SPANISH_LEVELS[value] || value;
     if (key === "topic") return TOPICS[value.toLowerCase()] || value;
     return COUNTRIES[value.toUpperCase()] || value;
   }
   function buildFilters() {
-    for (const [key, label] of [["topic", "全部主题"], ["country", "全部国家"], ["risk", "全部风险"]]) {
+    for (const [key, label] of [["topic", "全部主题"], ["country", "全部国家"], ["risk", "全部风险"], ["spanish", "全部等级"]]) {
       const select = ui[`${key}-filter`];
       const option = node("option", "", label);
       option.value = "";
       select.replaceChildren(option);
-      const values = [...new Set(state.report.stories.map((item) => item[key]))];
-      values.sort((a, b) => key === "risk" ? ["HIGH", "MEDIUM", "LOW", "UNKNOWN"].indexOf(a) - ["HIGH", "MEDIUM", "LOW", "UNKNOWN"].indexOf(b) : optionLabel(key, a).localeCompare(optionLabel(key, b), "zh-CN"));
+      const values = [...new Set(state.report.stories.map((item) => item[key]).filter(Boolean))];
+      values.sort((a, b) => {
+        if (key === "risk") return ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"].indexOf(a) - ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"].indexOf(b);
+        if (key === "spanish") return ["A2", "B1", "B2", "C1"].indexOf(a) - ["A2", "B1", "B2", "C1"].indexOf(b);
+        return optionLabel(key, a).localeCompare(optionLabel(key, b), "zh-CN");
+      });
       for (const value of values) {
         const entry = node("option", "", optionLabel(key, value));
         entry.value = value;
         select.append(entry);
       }
-      select.disabled = !state.report.structured || !state.report.stories.length;
+      select.disabled = !state.report.structured || !values.length;
     }
   }
   function visibleStories() {
@@ -252,9 +266,15 @@
     tags.append(node("span", "story-number", String(index + 1).padStart(2, "0")),
       node("span", "tag", optionLabel("topic", story.topic)), node("span", "tag", optionLabel("country", story.country)),
       node("span", `tag risk-${story.risk.toLowerCase()}`, RISK[story.risk]));
+    if (story.spanish) {
+      tags.append(node("span", `tag spanish-level-${story.spanish.toLowerCase()}`, SPANISH_LEVELS[story.spanish]));
+    }
     const heading = node("h3", "", story.title);
     heading.id = headingId;
     article.append(tags, heading);
+    if (story.spanishHeadline) {
+      article.append(node("p", "spanish-headline", `🇪🇸 ${story.spanishHeadline}`));
+    }
     const facts = node("section", "story-section");
     facts.append(node("h4", "", "事实 / 已报道信息"));
     if (story.facts.length) {
@@ -267,7 +287,19 @@
     analysis.append(node("h4", "", "分析 / 判断与推断"), node("p", "", story.analysis || "未提供分析，不补充推断。"));
     const why = node("section", "story-section why-section");
     why.append(node("h4", "", "为什么值得关注"), node("p", "", story.why || "未提供影响说明。"));
-    article.append(analysis, why, node("p", "story-footnote", `简报标注置信度：${story.confidence.label} · 非独立核验结果`));
+    article.append(analysis, why);
+    if (story.spanishVocab.length || story.spanishSentence) {
+      const study = node("section", "story-section spanish-study");
+      study.append(node("h4", "", `📖 西语精读 · ${SPANISH_LEVELS[story.spanish] || "分级学习"}`));
+      if (story.spanishVocab.length) {
+        study.append(node("p", "spanish-vocab", `高频词组：${story.spanishVocab.join(" ｜ ")}`));
+      }
+      if (story.spanishSentence) {
+        study.append(node("p", "spanish-sentence", `双语例句：${story.spanishSentence}`));
+      }
+      article.append(study);
+    }
+    article.append(node("p", "story-footnote", `简报标注置信度：${story.confidence.label} · 非独立核验结果`));
     const details = node("details", "evidence-details");
     details.append(node("summary", "", `查看证据 · ${story.sourceIds.length} 条引用`));
     const sources = node("div", "evidence-inline");
@@ -618,7 +650,7 @@
     else loadLive("latest", true);
   });
   ui["retry-button"].addEventListener("click", () => loadLive(state.requestedDate, true));
-  for (const key of ["topic", "country", "risk"]) ui[`${key}-filter`].addEventListener("change", (event) => {
+  for (const key of ["topic", "country", "risk", "spanish"]) ui[`${key}-filter`].addEventListener("change", (event) => {
     state.filters[key] = event.target.value;
     renderView(true);
   });

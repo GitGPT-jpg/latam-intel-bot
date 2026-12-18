@@ -14,6 +14,14 @@ from __future__ import annotations
 import re
 from datetime import date
 
+from spanish_learning import (
+    SPANISH_LEVELS,
+    SPANISH_LEVEL_META,
+    estimate_spanish_cefr,
+    is_spanish_source,
+    normalize_spanish_level,
+)
+
 _WEEKDAYS_ZH = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
 _RISK_BADGES = {
@@ -207,16 +215,47 @@ def _format_lead_quote(summary: str) -> str:
     return "\n".join(line if line.startswith(">") else f"> {line}" for line in lines)
 
 
+def _resolve_story_spanish_level(story: dict, ev_index: dict[str, dict]) -> str:
+    lvl = normalize_spanish_level(story.get("spanish_level"))
+    if lvl:
+        return lvl
+    source_sample = " ".join(
+        f"{ev_index[sid].get('title', '')} {ev_index[sid].get('description', '')}"
+        for sid in (story.get("source_ids") or [])
+        if sid in ev_index
+    )
+    return estimate_spanish_cefr(
+        f"{source_sample} {story.get('title', '')} {story.get('analysis', '')}",
+        topic=str(story.get("topic") or ""),
+        risk=str(story.get("risk") or ""),
+    )
+
+
+def _story_spanish_source_label(story: dict, ev_index: dict[str, dict]) -> str:
+    """Return the first native Spanish outlet label if any cited source is in Spanish."""
+    for sid in story.get("source_ids") or []:
+        row = ev_index.get(sid)
+        if not row:
+            continue
+        if is_spanish_source(
+            row.get("source", ""), row.get("url", ""), row.get("title", ""), row.get("description", "")
+        ):
+            return _source_label(row.get("source", ""))
+    return ""
+
+
 def _render_story_card(index_num: int, story: dict, ev_index: dict[str, dict]) -> str:
     flag = _country_flag(story.get("country", ""))
     country = _country_label(story.get("country", ""))
     title = _clean_wa_prose(story.get("title", ""))
     risk_badge = _RISK_SHORT.get(story.get("risk", "UNKNOWN"), "⚪ `待评估`")
     conf_label = _CONFIDENCE_SHORT.get(story.get("confidence", "single_source"), "单一信源")
+    es_level = _resolve_story_spanish_level(story, ev_index)
+    es_meta = SPANISH_LEVEL_META[es_level]
 
-    # Resolve source labels and deduplicated clean links (up to 2 links per card for clean mobile UI)
+    # Resolve source labels and deduplicated clean links (prefer Spanish native links first for learning)
     source_names: list[str] = []
-    source_links: list[tuple[str, str]] = []
+    source_links: list[tuple[str, str, bool]] = []
     seen_names: set[str] = set()
     seen_urls: set[str] = set()
     for sid in story.get("source_ids") or []:
@@ -228,20 +267,29 @@ def _render_story_card(index_num: int, story: dict, ev_index: dict[str, dict]) -
             seen_names.add(label)
             source_names.append(label)
         url = (row.get("url") or "").strip()
-        if url and url not in seen_urls and len(source_links) < 2:
+        if url and url not in seen_urls:
             seen_urls.add(url)
-            source_links.append((label, url))
+            es_native = is_spanish_source(
+                row.get("source", ""), url, row.get("title", ""), row.get("description", "")
+            )
+            source_links.append((label, url, es_native))
+    # Sort so native Spanish article links appear first, keep up to 2 links per card
+    source_links.sort(key=lambda item: (not item[2],))
+    source_links = source_links[:2]
 
     sources_str = " / ".join(source_names[:3]) if source_names else "多源聚合"
     if len(source_names) > 3:
         sources_str += f" 等{len(source_names)}家"
 
-    lines = [
-        f"{flag} *{index_num:02d}｜{title}*",
-        f"{risk_badge} · {country} · {conf_label} · _{sources_str}_",
+    lines = [f"{flag} *{index_num:02d}｜{title}*"]
+    es_headline = _clean_wa_prose(story.get("spanish_headline") or "")
+    if es_headline:
+        lines.append(f"_🇪🇸 {es_headline}_")
+    lines.extend([
+        f"{risk_badge} · {es_meta['badge']} · {country} · {conf_label} · _{sources_str}_",
         "",
         "*▪ 核心事实*",
-    ]
+    ])
     for fact in story.get("facts") or []:
         clean_fact = _clean_wa_prose(fact)
         if clean_fact:
@@ -255,14 +303,62 @@ def _render_story_card(index_num: int, story: dict, ev_index: dict[str, dict]) -
     if impact:
         lines.extend(["", f"💡 *中国视角 / 关注要点*：{impact}"])
 
+    # Compact Spanish study corner (CEFR level + high-frequency vocab + 1 bilingual sentence)
+    raw_vocab = story.get("spanish_vocab") or []
+    clean_vocab = [_clean_wa_prose(v) for v in raw_vocab if _clean_wa_prose(v)][:3]
+    es_sentence = _clean_wa_prose(story.get("spanish_sentence") or "")
+    if clean_vocab or es_sentence:
+        lines.extend(["", f"📖 *西语精读* `{es_meta['short']}`"])
+        if clean_vocab:
+            lines.append("• 词组：" + " ｜ ".join(clean_vocab))
+        if es_sentence:
+            lines.append(f"• 例句：_{es_sentence}_")
+
     if source_links:
         if len(source_links) == 1:
-            lines.append(f"🔗 原文（{source_links[0][0]}）：{source_links[0][1]}")
+            lbl, url, is_es = source_links[0]
+            lang_tag = " · 西语原文" if is_es else ""
+            lines.append(f"🔗 原文（{lbl}{lang_tag}）：{url}")
         else:
             lines.append("🔗 原文参考：")
-            for label, url in source_links:
-                lines.append(f"• {label}：{url}")
+            for lbl, url, is_es in source_links:
+                lang_tag = " · 西语原文" if is_es else ""
+                lines.append(f"• {lbl}{lang_tag}：{url}")
 
+    return "\n".join(lines)
+
+
+def _render_spanish_graded_index(
+    numbered_all: list[tuple[int, dict]],
+    ev_index: dict[str, dict],
+) -> str:
+    """Build the DELE/CEFR graded reading index grouped from A2 -> C1."""
+    if not numbered_all:
+        return ""
+    buckets: dict[str, list[tuple[int, dict]]] = {lvl: [] for lvl in SPANISH_LEVELS}
+    for num, story in numbered_all:
+        lvl = _resolve_story_spanish_level(story, ev_index)
+        buckets[lvl].append((num, story))
+
+    lines = [
+        "━━━━━━━━━━━━━━━━━━",
+        "🇪🇸 *【今日西语分级阅读指南 · DELE/CEFR】*",
+        "_按西语阅读难度由浅入深分类，方便按水平选读与精学：_",
+    ]
+    for lvl in SPANISH_LEVELS:
+        items = buckets[lvl]
+        if not items:
+            continue
+        meta = SPANISH_LEVEL_META[lvl]
+        lines.extend(["", meta["heading"]])
+        for num, story in items:
+            flag = _country_flag(story.get("country", ""))
+            clean_title = _clean_wa_prose(story.get("title", ""))
+            if len(clean_title) > 34:
+                clean_title = clean_title[:33].rstrip("，、：: ") + "…"
+            es_src = _story_spanish_source_label(story, ev_index)
+            tag = f"西语原文·{es_src}" if es_src else "双语精编"
+            lines.append(f"• *{num:02d}*｜{flag} {clean_title}（_{tag}_）")
     return "\n".join(lines)
 
 
@@ -294,6 +390,7 @@ def render_whatsapp_briefing_chunks(
         grouped[desk_id].append(story)
 
     ordered_desks: list[tuple[str, list[tuple[int, dict]]]] = []
+    numbered_all: list[tuple[int, dict]] = []
     toc_lines: list[str] = []
     seq = 1
     for desk_id, desk_header, _ in _DESKS:
@@ -311,9 +408,12 @@ def render_whatsapp_briefing_chunks(
         for s in desk_stories:
             flag = _country_flag(s.get("country", ""))
             short_risk = _RISK_SHORT.get(s.get("risk", "UNKNOWN"), "")
+            es_lvl = _resolve_story_spanish_level(s, ev_index)
+            es_badge = SPANISH_LEVEL_META[es_lvl]["badge"]
             clean_title = _clean_wa_prose(s.get("title", ""))
-            toc_lines.append(f"{seq:02d}. {flag} {clean_title} {short_risk}")
+            toc_lines.append(f"{seq:02d}. {flag} {clean_title} {short_risk} · {es_badge}")
             numbered.append((seq, s))
+            numbered_all.append((seq, s))
             seq += 1
         ordered_desks.append((desk_header, numbered))
 
@@ -340,6 +440,11 @@ def render_whatsapp_briefing_chunks(
             else:
                 block = f"──────────────────\n{card}"
             atomic_blocks.append(block)
+
+    # --- Spanish CEFR Graded Reading Guide ---
+    spanish_index_block = _render_spanish_graded_index(numbered_all, ev_index)
+    if spanish_index_block:
+        atomic_blocks.append(spanish_index_block)
 
     # --- Colophon / Editorial Footer ---
     total_src = (quality or {}).get("total_sources", len(evidence))

@@ -36,6 +36,7 @@ MAX_PER_TOPIC = 12
 MAX_STORIES = 12
 RiskLevel = Literal["LOW", "MEDIUM", "HIGH", "CRITICAL", "UNKNOWN"]
 Confidence = Literal["single_source", "corroborated", "uncertain"]
+SpanishLevel = Literal["A2", "B1", "B2", "C1"]
 _RISK_RANK = {"UNKNOWN": -1, "LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
 _SOURCE_ID = re.compile(r"S\d{3}", re.ASCII)
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
@@ -147,11 +148,40 @@ class Story(BaseModel):
     risk: RiskLevel
     confidence: Confidence
     source_ids: list[SourceID] = Field(min_length=1, max_length=MAX_EVIDENCE)
+    spanish_level: SpanishLevel | None = None
+    spanish_headline: NonEmptyText | None = Field(default=None, max_length=320)
+    spanish_vocab: list[Annotated[NonEmptyText, Field(max_length=140)]] | None = Field(
+        default=None, max_length=5
+    )
+    spanish_sentence: NonEmptyText | None = Field(default=None, max_length=600)
 
     @field_validator("title", "topic", "country", "analysis", "why_it_matters", mode="before")
     @classmethod
     def clean_prose(cls, value):
         return _clean_text(value) if isinstance(value, str) else value
+
+    @field_validator("spanish_headline", "spanish_sentence", mode="before")
+    @classmethod
+    def clean_optional_spanish(cls, value):
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = _clean_text(value)
+            return cleaned or None
+        return value
+
+    @field_validator("spanish_vocab", mode="before")
+    @classmethod
+    def clean_spanish_vocab(cls, value):
+        if value is None:
+            return None
+        if isinstance(value, list):
+            cleaned = [
+                _clean_text(item) if isinstance(item, str) else item
+                for item in value
+            ]
+            return [item for item in cleaned if item != ""] or None
+        return value
 
     @field_validator("facts", mode="before")
     @classmethod
@@ -504,11 +534,12 @@ def render_markdown(briefing: Briefing, evidence: list[dict]) -> str:
             if not index else "本期未形成新闻条目；现有素材未纳入分析，不代表没有风险。"
         )
     for number, story in enumerate(briefing.stories, 1):
-        lines.extend([
+        es_tag = f" | 西语等级：{story.spanish_level}" if story.spanish_level else ""
+        story_lines = [
             "",
             f"### {number}. {_markdown_text(story.title)}",
             f"主题：{_markdown_text(story.topic)} | 国家/地区：{_markdown_text(story.country)}"
-            f" | 风险：{story.risk}（{risk_labels[story.risk]}）",
+            f" | 风险：{story.risk}（{risk_labels[story.risk]}）{es_tag}",
             "",
             "【事实】（素材陈述，未由本系统独立核实）",
             *[f"- {_markdown_text(fact)}" for fact in story.facts],
@@ -516,12 +547,25 @@ def render_markdown(briefing: Briefing, evidence: list[dict]) -> str:
             f"【分析】{_markdown_text(story.analysis)}",
             "",
             f"【影响】{_markdown_text(story.why_it_matters)}",
+        ]
+        if story.spanish_headline or story.spanish_vocab or story.spanish_sentence:
+            story_lines.append("")
+            story_lines.append(f"【西语精读】（{story.spanish_level or 'B2'}）")
+            if story.spanish_headline:
+                story_lines.append(f"- 西语标题：{_markdown_text(story.spanish_headline)}")
+            if story.spanish_vocab:
+                vocab_joined = "；".join(_markdown_text(v) for v in story.spanish_vocab)
+                story_lines.append(f"- 高频词组：{vocab_joined}")
+            if story.spanish_sentence:
+                story_lines.append(f"- 双语例句：{_markdown_text(story.spanish_sentence)}")
+        story_lines.extend([
             "",
             f"【证据状态】{story.confidence}：{confidence_labels[story.confidence]}",
             "引用：" + "、".join(
                 _citation(source_id, index[source_id]) for source_id in story.source_ids
             ),
         ])
+        lines.extend(story_lines)
     lines.extend(["", "## 实际来源清单（仅列已引用素材）"])
     referenced = {source_id for story in briefing.stories for source_id in story.source_ids}
     for source_id, row in index.items():
@@ -566,6 +610,17 @@ def build_prompt(report_date: str, evidence: list[dict]) -> list[dict[str, str]]
         "   - facts（3-5 条扎实核心事实）：充分提炼素材中的具体数字（金额、百分比、利率、人数、次数）、明确时间、官员/机构/企业全名、政策条款与关键引语；每条事实独立成句、客观克制、杜绝泛泛概括。"
         "   - analysis（180-320字）：WSJ/BBC 驻地记者级深度剖析——交代事件脉络与制度背景，拆解各方博弈动机（政府、议会/反对派、央行、资本市场、美中因素）与传导逻辑，清晰区分素材事实与分析推演。"
         "   - why_it_matters（120-220字）：直击中国读者、出海企业与跨境投资者的实操研判——点明对中资行业（矿产锂电、基建港口、新能源车、贸易关税、汇率与制裁合规）或区域格局的二阶影响，并指出未来 1-4 周值得紧盯的观察指标或关键节点。"
+        "\n【西语分级阅读与学习模块（DELE / CEFR 标准，每篇 story 必填）】\n"
+        "为便于读者在阅读拉美资讯的同时系统提升西语水平，请为每篇 story 填写以下 4 个西语学习字段（不得编造素材外事实，不得包含 URL）："
+        "   - spanish_level：严格评定为 A2 / B1 / B2 / C1 之一。"
+        "     * A2（入门）：句式简短、生活/社会/治安/旅游等基础报道；"
+        "     * B1（进阶）：一般时政、民生、双边访问、民调等标准新闻；"
+        "     * B2（中高级）：财政预算、宏观经济、贸易关税、企业投资、选举改革等主流财经大报报道；"
+        "     * C1（高级）：国际司法诉讼、主权债务重组、央行货币政策、复杂宪法/制裁条款等高阶研报。"
+        "     注意：全期报道应据实拉开难度梯度（通常涵盖 B1/B2/C1，如有简明资讯可评 A2），切忌全部机械标为同一等级！"
+        "   - spanish_headline：地道精炼的西语新闻标题（若原素材为西语，保留或精炼其西语标题；若原素材为英语，译为地道《国家报》/BBC Mundo 风格西语标题）。"
+        "   - spanish_vocab：2 至 3 个本篇最具学习价值的西语核心词组/搭配，格式严格为 `西语原词（中文释义）`，例如 `ajuste fiscal（财政整固）`、`perspectiva negativa（负面展望）`、`inmunidad soberana（主权豁免）`。"
+        "   - spanish_sentence：1 句适配该篇 spanish_level 难度的地道西语核心新闻例句并附中文对照（15-28个西语词，严格对应本篇素材事实），格式为 `西语句子。（中文翻译。）`。"
         "\n【结构与校验硬约束】\n"
         "- 每条 story 必须有非空 facts 和非空且无重复的 source_ids，source_ids 只能取自 evidence。"
         "- risk/overall_risk 只能为 LOW/MEDIUM/HIGH/CRITICAL/UNKNOWN；overall_risk 不得低于所有 story 的最高已知风险。"

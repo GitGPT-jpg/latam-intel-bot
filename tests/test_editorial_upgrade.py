@@ -371,3 +371,143 @@ def test_sheinbaum_not_routed_to_china_desk_and_lead_bullets_formatted():
     assert "> • *其一*，" in full
     assert "> • *其二*，" in full
 
+
+def test_spanish_source_detection_and_cefr_estimation():
+    import spanish_learning as sl
+
+    assert sl.is_spanish_source("Bloomberg Línea", "https://www.bloomberglinea.com/latinoamerica/mx/a")
+    assert sl.is_spanish_source("El País América", "https://elpais.com/america/1")
+    assert sl.is_spanish_source("BBC Mundo", "https://www.bbc.com/mundo/articles/c1")
+    assert not sl.is_spanish_source("WSJ World", "https://www.wsj.com/world/story", "US tariff talks", "Washington met Mexico.")
+
+    simple_level = sl.estimate_spanish_cefr("El clima mejora hoy en Lima y abre un nuevo parque.")
+    assert simple_level in ("A2", "B1")
+
+    advanced_level = sl.estimate_spanish_cefr(
+        "La Corte Penal Internacional emitió órdenes de arresto mientras el comité de acreedores "
+        "exige una reestructuración de deuda soberana con calificación crediticia y consolidación fiscal "
+        "tras debatir la inmunidad soberana y la constitucionalidad en jurisdicción federal.",
+        topic="risk_warning",
+        risk="HIGH",
+    )
+    assert advanced_level == "C1"
+
+
+def test_briefing_accepts_optional_spanish_study_fields_and_rejects_bad_level():
+    from pydantic import ValidationError
+    from briefing import build_evidence, render_markdown, validate_briefing
+
+    ev = build_evidence([{
+        "title": "Moody's rebaja perspectiva de Colombia",
+        "description": "Ajuste fiscal insuficiente.",
+        "url": "https://www.bloomberglinea.com/colombia/moodys",
+        "source": "Bloomberg Línea",
+        "published_at": "2026-12-18T00:00:00Z",
+        "topic": "risk_warning",
+        "country": "CO",
+    }])
+    payload = {
+        "report_date": "2026-12-18",
+        "executive_summary": "今日主线摘要。",
+        "overall_risk": "HIGH",
+        "stories": [{
+            "title": "穆迪下调哥伦比亚评级展望至负面",
+            "topic": "risk_warning",
+            "country": "哥伦比亚",
+            "facts": ["穆迪维持哥伦比亚 Baa3 评级，展望调整为负面。"],
+            "analysis": "财政赤字压力上升。",
+            "why_it_matters": "推高中资融资成本。",
+            "risk": "HIGH",
+            "confidence": "single_source",
+            "source_ids": ["S001"],
+            "spanish_level": "B2",
+            "spanish_headline": "Moody's rebaja la perspectiva de Colombia a negativa",
+            "spanish_vocab": ["perspectiva negativa（负面展望）", "ajuste fiscal（财政整固）"],
+            "spanish_sentence": "Moody's advirtió que el ajuste fiscal sería insuficiente.（穆迪警告财政整固可能不足。）",
+        }],
+    }
+    briefing = validate_briefing(json.dumps(payload, ensure_ascii=False), "2026-12-18", ev)
+    assert briefing.stories[0].spanish_level == "B2"
+    assert len(briefing.stories[0].spanish_vocab) == 2
+    md = render_markdown(briefing, ev)
+    assert "西语等级：B2" in md
+    assert "【西语精读】" in md
+
+    payload["stories"][0]["spanish_level"] = "Z9"
+    with pytest.raises(ValidationError):
+        validate_briefing(json.dumps(payload, ensure_ascii=False), "2026-12-18", ev)
+
+
+def test_whatsapp_renderer_includes_spanish_study_corner_and_graded_index():
+    evidence = [
+        {
+            "source_id": "S001",
+            "title": "Embajada de China exige seguridad",
+            "description": "Caso en Cerrillos",
+            "url": "https://www.latercera.com/nacional/china-seguridad",
+            "source": "La Tercera Chile",
+            "topic": "china_policy",
+            "country": "CL",
+        },
+        {
+            "source_id": "S002",
+            "title": "ICC arrest warrants in Venezuela",
+            "description": "Legal proceedings",
+            "url": "https://www.wsj.com/world/venezuela-icc",
+            "source": "WSJ World",
+            "topic": "us_relations",
+            "country": "VE",
+        },
+    ]
+    briefing = {
+        "report_date": "2026-12-18",
+        "executive_summary": "今日聚焦中智治安交涉与委内瑞拉国际司法追责。",
+        "overall_risk": "HIGH",
+        "stories": [
+            {
+                "title": "中国驻智利使馆就华商遇害提出正式交涉",
+                "topic": "china_policy",
+                "country": "智利",
+                "facts": ["中国驻智利使馆要求保障中国公民安全。"],
+                "analysis": "治安议题升温。",
+                "why_it_matters": "提示驻智中企加强安保。",
+                "risk": "MEDIUM",
+                "confidence": "single_source",
+                "source_ids": ["S001"],
+                "spanish_level": "B1",
+                "spanish_headline": "Embajada de China exige garantizar seguridad de sus ciudadanos en Chile",
+                "spanish_vocab": ["gestión formal（正式交涉）", "seguridad ciudadana（公共安全）"],
+                "spanish_sentence": "La embajada pidió garantizar la seguridad de los ciudadanos chinos.（使馆要求保障中国公民安全。）",
+            },
+            {
+                "title": "国际刑事法院公开委内瑞拉高官逮捕令",
+                "topic": "us_relations",
+                "country": "委内瑞拉",
+                "facts": ["国际刑事法院公开对两名安全高官逮捕令。"],
+                "analysis": "过渡政府承压。",
+                "why_it_matters": "影响委内瑞拉合规与石油复产。",
+                "risk": "HIGH",
+                "confidence": "single_source",
+                "source_ids": ["S002"],
+                "spanish_level": "C1",
+                "spanish_headline": "La Corte Penal Internacional desclasifica órdenes de arresto en Venezuela",
+                "spanish_vocab": ["orden de arresto（逮捕令）", "inmunidad soberana（主权豁免）"],
+                "spanish_sentence": "El tribunal internacional hizo públicas las órdenes de arresto.（国际法庭公开了逮捕令。）",
+            },
+        ],
+    }
+    chunks = render_whatsapp_briefing_chunks(briefing, evidence, {"total_sources": 40, "independent_domains": 12, "mode": "model"})
+    full = "\n".join(chunks)
+    assert "🔵 `西语 B1`" in full
+    assert "🟠 `西语 C1`" in full
+    assert "📖 *西语精读* `B1 进阶`" in full
+    assert "gestión formal（正式交涉）" in full
+    assert "智利第三版报 · 西语原文" in full
+    assert "🇪🇸 *【今日西语分级阅读指南 · DELE/CEFR】*" in full
+    # B1 section appears before C1 section in the graded index
+    idx_section = full.split("今日西语分级阅读指南")[1]
+    assert idx_section.index("B1 进阶") < idx_section.index("C1 高级")
+    assert "西语原文·智利第三版报" in idx_section
+    assert "双语精编" in idx_section
+
+
