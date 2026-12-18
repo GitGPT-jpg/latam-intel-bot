@@ -299,12 +299,38 @@ async def generate_daily_report(report_date: str | None = None) -> str:
                 model=config.LLM_MODEL,
                 messages=prompt_messages,
                 response_format={"type": "json_object"},
-                max_tokens=8000,
+                max_tokens=8192,
                 temperature=0.25,
             )
             choice = response.choices[0]
             if choice.finish_reason != "stop":
-                raise ValueError("Incomplete model output.")
+                # If truncated due to length, retry once with a concise 7-story budget
+                logger.warning(
+                    "Initial model output truncated (finish_reason=%s); retrying concise 7-story edition",
+                    choice.finish_reason,
+                )
+                concise_messages = [
+                    *prompt_messages,
+                    {
+                        "role": "user",
+                        "content": (
+                            "刚才输出超出了长度上限被截断。请严格精选最重要的 7 篇报道，"
+                            "每篇 facts 保留 3 条、analysis 控制在 150 字以内、why_it_matters 控制在 100 字以内，"
+                            "保留全部西语学习字段（spanish_level / spanish_headline / spanish_vocab / spanish_sentence），"
+                            "确保完整输出合法 JSON 对象。"
+                        ),
+                    },
+                ]
+                response = await get_llm_client().chat.completions.create(
+                    model=config.LLM_MODEL,
+                    messages=concise_messages,
+                    response_format={"type": "json_object"},
+                    max_tokens=8192,
+                    temperature=0.2,
+                )
+                choice = response.choices[0]
+                if choice.finish_reason != "stop":
+                    raise ValueError("Incomplete model output.")
             raw_output = choice.message.content or ""
             normalized = _normalize_model_json(raw_output, report_date, evidence)
             try:
@@ -332,7 +358,7 @@ async def generate_daily_report(report_date: str | None = None) -> str:
                     model=config.LLM_MODEL,
                     messages=repair_messages,
                     response_format={"type": "json_object"},
-                    max_tokens=8000,
+                    max_tokens=8192,
                     temperature=0.1,
                 )
                 repair_choice = repair_resp.choices[0]
