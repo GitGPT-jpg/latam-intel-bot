@@ -163,12 +163,48 @@ def _source_label(source: str) -> str:
     return _SOURCE_NAMES_ZH.get(raw, raw or "公开信源")
 
 
-def _desk_for_topic(topic: str) -> str:
-    t = (topic or "").strip().lower()
+_CHINA_DESK_SIGNALS = (
+    "中国", "中资", "中方", "北京", "华商", "华为", "比亚迪", "中企", "中拉",
+    "中智", "中巴", "中墨", "中阿", "中秘", "钱凯", "使馆", "一带一路",
+    "china", "chinese", "beijing", "huawei", "byd", "chancay", "brics",
+)
+
+
+def _desk_for_story(story: dict) -> str:
+    t = str(story.get("topic") or "").strip().lower()
+    if t in {"china_policy", "chinese_enterprises"}:
+        # Guard against mis-tagged non-China stories landing in the China desk
+        text = " ".join([
+            str(story.get("title") or ""),
+            " ".join(str(f) for f in (story.get("facts") or [])),
+        ]).lower()
+        if any(sig in text for sig in _CHINA_DESK_SIGNALS):
+            return "china"
+        return "macro_politics"
     for desk_id, _, topics in _DESKS:
         if t in topics:
             return desk_id
     return "macro_politics"
+
+
+def _format_lead_quote(summary: str) -> str:
+    """Format executive summary cleanly inside WhatsApp quote blocks with readable line breaks."""
+    clean = _clean_wa_prose(summary)
+    if not clean:
+        return "> 本期暂无导读。"
+    # Break enumerated "其一/其二/其三/其四" or "一是/二是/三是" clauses onto scannable bullet lines
+    formatted = re.sub(
+        r"[；;。]\s*(其[一二三四五六]|第[一二三四五六]|[一二三四五六]是)[，,：:]",
+        r"。\n>\n> • *\1*，",
+        clean,
+    )
+    formatted = re.sub(
+        r"([：:])\s*(其一|第一|一是)[，,：:]",
+        r"\1\n>\n> • *\2*，",
+        formatted,
+    )
+    lines = formatted.split("\n")
+    return "\n".join(line if line.startswith(">") else f"> {line}" for line in lines)
 
 
 def _render_story_card(index_num: int, story: dict, ev_index: dict[str, dict]) -> str:
@@ -254,7 +290,7 @@ def render_whatsapp_briefing_chunks(
     # Group stories into editorial desks and sort each desk by severity then corroboration
     grouped: dict[str, list[dict]] = {desk_id: [] for desk_id, _, _ in _DESKS}
     for story in stories:
-        desk_id = _desk_for_topic(story.get("topic", ""))
+        desk_id = _desk_for_story(story)
         grouped[desk_id].append(story)
 
     ordered_desks: list[tuple[str, list[tuple[int, dict]]]] = []
@@ -288,7 +324,7 @@ def render_whatsapp_briefing_chunks(
         "━━━━━━━━━━━━━━━━━━",
         "",
         "📌 *【总编导读 · THE LEAD】*",
-        f"> {exec_summary}" if exec_summary else "> 本期暂无导读。",
+        _format_lead_quote(exec_summary),
     ]
     if toc_lines:
         masthead_lines.extend(["", "🗂️ *【今日要闻速览】*", *toc_lines])

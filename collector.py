@@ -365,13 +365,13 @@ class DirectRSSCollector:
             "state department", "usaid", "dea ", "southcom",
         ],
         "chinese_enterprises": [
-            "chinese compan", "chinese invest", "huawei", "byd", "alibaba",
+            "chinese compan", "chinese invest", "huawei", "byd ", "alibaba",
             "tencent", "sinopec", "cosco", "chancay", "china invest", "empresa china",
             "inversión china", "compañía china", "chinese firm",
             "chinese bank", "sinohydro", "crcc ", "citic ", "exim bank",
             "saic ", "chery", "geely", "xiaomi", "zte ", "tianqi", "ganfeng",
             "catl", "zijin", "state grid", "cnooc", "petrochina", "china mobile",
-            "didi ", "temu", "shein", "tiktok",
+            "didi ", "temu ", " shein ", "tiktok",
         ],
         "organizations": [
             "celac", "alba ", "mercosur", "caricom",

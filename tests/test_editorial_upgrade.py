@@ -342,3 +342,32 @@ async def test_send_waha_report_uses_structured_bundle_when_content_matches(monk
     assert "🇨🇱" in sent_texts[0][1]
     assert "智利财经日报" in sent_texts[0][1]
     assert "EXACT_STORED_MD" not in sent_texts[0][1]
+
+
+def test_sheinbaum_not_routed_to_china_desk_and_lead_bullets_formatted():
+    briefing = {
+        "report_date": "2026-12-18",
+        "executive_summary": "今日主线有二：其一，墨西哥削减Pemex预算；其二，中国驻智利使馆发声。",
+        "overall_risk": "MEDIUM",
+        "stories": [
+            {
+                "title": "墨西哥总统Sheinbaum否认Pemex将获支持至2029年",
+                "topic": "chinese_enterprises",  # mis-tagged upstream
+                "country": "墨西哥",
+                "facts": ["Sheinbaum称2027年Pemex支持降至800亿比索。"],
+                "analysis": "财政纪律考量。",
+                "why_it_matters": "影响主权信用。",
+                "risk": "MEDIUM",
+                "confidence": "single_source",
+                "source_ids": ["S001"],
+            }
+        ],
+    }
+    evidence = [{"source_id": "S001", "source": "Bloomberg Línea", "url": "https://www.bloomberglinea.com/mx"}]
+    chunks = render_whatsapp_briefing_chunks(briefing, evidence)
+    full = "\n".join(chunks)
+    assert "中拉关系与中资动态" not in full
+    assert "拉美政局与宏观经济" in full
+    assert "> • *其一*，" in full
+    assert "> • *其二*，" in full
+
