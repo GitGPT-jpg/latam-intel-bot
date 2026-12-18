@@ -8,9 +8,9 @@ services:
     environment:
       # 建议设置一个自定义 API Key，并在项目 .env 的 WAHA_API_KEY 中填写相同值
       - WAHA_API_KEY=${WAHA_API_KEY:-}
-      - WHATSAPP_DEFAULT_ENGINE=NOWEB
+      - WHATSAPP_DEFAULT_ENGINE=GOWS
       - WHATSAPP_START_SESSION=${WAHA_SESSION:-default}
-      - WAHA_PRINT_QR=true
+      - WAHA_PRINT_QR=false
       # 如需支持朋友回复“日报”或 AI 问答，取消下面两行注释并填好密钥：
       # - WHATSAPP_HOOK_URL=http://host.docker.internal:8000/webhook/waha
       # - WHATSAPP_HOOK_EVENTS=message
