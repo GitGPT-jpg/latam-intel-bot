@@ -109,6 +109,11 @@ def normalize_spanish_level(value: object) -> str | None:
     return None
 
 
+_NON_SPANISH_HINTS = (
+    "folha", "oglobo", ".com.br", ".gov.br", "brazilian report",
+)
+
+
 def is_spanish_source(
     source: str = "",
     url: str = "",
@@ -117,9 +122,11 @@ def is_spanish_source(
 ) -> bool:
     """Determine whether an evidence item originates from a Spanish-language source."""
     src_l = (source or "").lower()
+    url_l = (url or "").lower()
+    if any(hint in src_l or hint in url_l for hint in _NON_SPANISH_HINTS):
+        return False
     if any(hint in src_l for hint in _SPANISH_SOURCE_HINTS):
         return True
-    url_l = (url or "").lower()
     if url_l:
         host = (urlsplit(url_l).hostname or "").lower()
         if any(host == h or host.endswith(f".{h}") for h in _SPANISH_HOST_HINTS):
